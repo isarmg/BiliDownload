@@ -19,7 +19,7 @@
     <dimen name="card_item_corner_radius">12dp</dimen>
     <dimen name="card_item_elevation">2dp</dimen>
     <dimen name="download_history_card_side_margin">12dp</dimen>
-    <dimen name="download_history_part_start_margin">28dp</dimen>
+    <dimen name="download_history_part_side_margin">20dp</dimen>
     <dimen name="card_cover_width">104dp</dimen>
     <dimen name="card_cover_height">58.5dp</dimen>
     <dimen name="card_cover_corner_radius">8dp</dimen>

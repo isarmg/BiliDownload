@@ -20,10 +20,10 @@ class DownloadHistoryRVAdapter(private val viewModel: HistoryViewModel, context:
     CoreRVAdapter<HistoryViewModel>(viewModel, context) {
 
     private var mSelectedIds: Set<Long> = emptySet()
-    private val mTaskMarginStart =
+    private val mTaskSideMargin =
         context.resources.getDimensionPixelSize(R.dimen.download_history_card_side_margin)
-    private val mPartMarginStart =
-        context.resources.getDimensionPixelSize(R.dimen.download_history_part_start_margin)
+    private val mPartSideMargin =
+        context.resources.getDimensionPixelSize(R.dimen.download_history_part_side_margin)
 
     override fun getItemViewType(position: Int): Int =
         if (getItemData(position) is DownloadHistoryRow.Group) {
@@ -103,10 +103,13 @@ class DownloadHistoryRVAdapter(private val viewModel: HistoryViewModel, context:
             data = row.details
             viewModel = this@DownloadHistoryRVAdapter.viewModel
             isGrouped = row.isGrouped
-            val margin = if (row.isGrouped) mPartMarginStart else mTaskMarginStart
+            val margin = if (row.isGrouped) mPartSideMargin else mTaskSideMargin
             val params = cardRoot.layoutParams as ViewGroup.MarginLayoutParams
-            if (params.marginStart != margin) cardRoot.updateLayoutParams<ViewGroup.MarginLayoutParams> {
-                marginStart = margin
+            if (params.marginStart != margin || params.marginEnd != margin) {
+                cardRoot.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                    marginStart = margin
+                    marginEnd = margin
+                }
             }
         }
     }

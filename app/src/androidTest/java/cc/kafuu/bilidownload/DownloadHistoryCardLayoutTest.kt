@@ -2,11 +2,13 @@ package cc.kafuu.bilidownload
 
 import android.view.ContextThemeWrapper
 import android.view.View
+import android.view.ViewGroup
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cc.kafuu.bilidownload.common.adapter.DownloadHistoryRVAdapter
+import cc.kafuu.bilidownload.common.adapter.holder.ItemDownloadRecordHolder
 import cc.kafuu.bilidownload.common.model.TaskStatus
 import cc.kafuu.bilidownload.common.room.dto.DownloadTaskWithVideoDetails
 import cc.kafuu.bilidownload.common.room.entity.DownloadTaskEntity
@@ -18,11 +20,11 @@ import org.junit.runner.RunWith
 import java.util.concurrent.FutureTask
 import kotlin.math.roundToInt
 
-/** 用真实 RecyclerView 验证展开后的分集卡片与普通卡片对齐。 */
+/** 用真实 RecyclerView 验证展开后的分集卡片水平居中。 */
 @RunWith(AndroidJUnit4::class)
 class DownloadHistoryCardLayoutTest {
     @Test
-    fun expandedPartsAlignWithOtherCardsInBothDirections() {
+    fun expandedPartsAreCenteredInBothDirections() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val verifyLayout = FutureTask {
             val context =
@@ -49,7 +51,7 @@ class DownloadHistoryCardLayoutTest {
             val width = (360 * density).roundToInt()
             val height = (480 * density).roundToInt()
             val normalMargin = (12 * density).roundToInt()
-            val partMargin = (28 * density).roundToInt()
+            val partMargin = (20 * density).roundToInt()
             for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
                 val list = RecyclerView(context).apply {
                     layoutDirection = direction
@@ -62,19 +64,22 @@ class DownloadHistoryCardLayoutTest {
                     layout(0, 0, width, height)
                 }
                 val header = checkNotNull(list.findViewHolderForAdapterPosition(0)).itemView
-                val episode = checkNotNull(list.findViewHolderForAdapterPosition(1)).itemView
+                val episodeHolder =
+                    list.findViewHolderForAdapterPosition(1) as ItemDownloadRecordHolder
+                val episode = episodeHolder.itemView
                 val single = checkNotNull(list.findViewHolderForAdapterPosition(2)).itemView
                 assertEquals(normalMargin, header.left)
                 assertEquals(width - normalMargin, header.right)
                 assertEquals(header.left, single.left)
                 assertEquals(header.right, single.right)
-                if (direction == View.LAYOUT_DIRECTION_LTR) {
-                    assertEquals(partMargin, episode.left)
-                    assertEquals(header.right, episode.right)
-                } else {
-                    assertEquals(header.left, episode.left)
-                    assertEquals(width - partMargin, episode.right)
-                }
+                assertEquals(partMargin, episode.left)
+                assertEquals(width - partMargin, episode.right)
+
+                // 两种任务共用卡片，复用为普通条目时恢复两侧默认边距。
+                historyAdapter.onBindViewHolder(episodeHolder, 2)
+                val recycledMargins = episode.layoutParams as ViewGroup.MarginLayoutParams
+                assertEquals(normalMargin, recycledMargins.marginStart)
+                assertEquals(normalMargin, recycledMargins.marginEnd)
                 list.adapter = null
             }
         }
