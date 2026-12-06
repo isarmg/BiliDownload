@@ -20,8 +20,10 @@ class DownloadHistoryRVAdapter(private val viewModel: HistoryViewModel, context:
     CoreRVAdapter<HistoryViewModel>(viewModel, context) {
 
     private var mSelectedIds: Set<Long> = emptySet()
-    private val mTaskMarginStart = DensityUtils.dpToPx(context, DEFAULT_MARGIN_START_DP)
-    private val mPartMarginStart = DensityUtils.dpToPx(context, GROUPED_MARGIN_START_DP)
+    private val mTaskMarginStart =
+        context.resources.getDimensionPixelSize(R.dimen.download_history_card_side_margin)
+    private val mPartMarginStart =
+        context.resources.getDimensionPixelSize(R.dimen.download_history_part_start_margin)
 
     override fun getItemViewType(position: Int): Int =
         if (getItemData(position) is DownloadHistoryRow.Group) {
@@ -162,7 +164,5 @@ class DownloadHistoryRVAdapter(private val viewModel: HistoryViewModel, context:
         private const val PAYLOAD_SELECTION = "selection"
         private const val SELECTED_STROKE_WIDTH_DP = 1.5f
         private const val DEFAULT_STROKE_WIDTH_DP = 1f
-        private const val GROUPED_MARGIN_START_DP = 28f
-        private const val DEFAULT_MARGIN_START_DP = 12f
     }
 }
