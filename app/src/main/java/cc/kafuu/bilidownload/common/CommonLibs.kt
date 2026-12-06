@@ -12,6 +12,7 @@ import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
+import cc.kafuu.bilidownload.common.model.EpisodeDirectory
 import cc.kafuu.bilidownload.common.room.AppDatabase
 import java.io.File
 import androidx.core.net.toUri
@@ -63,7 +64,12 @@ object CommonLibs {
      * 下载和 FFmpeg 处理文件始终存放在应用专属目录中。
      * 完成后的资源由 ResourceStorage 发布到公共下载目录。
      */
-    fun requireResourceWorkingDir() = requireExternalFilesDir("resources")
+    fun requireResourceWorkingDir(episodeDirectory: EpisodeDirectory? = null) =
+        requireExternalFilesDir(
+            type = "resources",
+            relativePath = episodeDirectory?.segments.orEmpty()
+                .joinToString(separator = File.separator),
+        )
 
     @Suppress("DEPRECATION")
     fun getPublicResourcesDir(): File {

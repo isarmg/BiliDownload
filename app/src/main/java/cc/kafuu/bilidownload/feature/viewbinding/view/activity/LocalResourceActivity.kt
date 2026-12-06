@@ -17,6 +17,7 @@ import cc.kafuu.bilidownload.common.utils.MimeTypeUtils
 import cc.kafuu.bilidownload.databinding.ActivityLocalResourceBinding
 import cc.kafuu.bilidownload.feature.compose.activity.MediaPlayerActivity
 import cc.kafuu.bilidownload.feature.compose.activity.MusicPlayerActivity
+import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ExportProgressDialog
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.activity.LocalResourceVideModel
 import java.io.File
 
@@ -46,6 +47,7 @@ class LocalResourceActivity : CoreActivity<ActivityLocalResourceBinding, LocalRe
     }
 
     private lateinit var mCreateDocumentLauncher: ActivityResultLauncher<Intent>
+    private var mExportProgressDialog: ExportProgressDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +64,31 @@ class LocalResourceActivity : CoreActivity<ActivityLocalResourceBinding, LocalRe
 
     override fun initViews() {
         initObserver()
+        mViewModel.exportUiState.observe(this, ::renderExportProgress)
+    }
+
+    override fun onDestroy() {
+        mExportProgressDialog?.dismiss()
+        mExportProgressDialog = null
+        super.onDestroy()
+    }
+
+    /** 仅恢复窗口，导出本身由 ViewModel 跨页面重建持有。 */
+    private fun renderExportProgress(state: LocalResourceVideModel.ExportUiState?) {
+        if (state == null) {
+            mExportProgressDialog?.dismiss()
+            mExportProgressDialog = null
+            return
+        }
+        val dialog = mExportProgressDialog ?: ExportProgressDialog(
+            context = this,
+            onCancel = mViewModel::cancelExport,
+        ).also { mExportProgressDialog = it }
+        dialog.render(
+            progress = state.progress,
+            fileName = state.title,
+            cancelling = state.cancelling
+        )
     }
 
     /** 校验入口身份并观察资源、任务和元数据；三者就绪前保留加载或错误界面。 */

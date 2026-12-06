@@ -36,6 +36,11 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
             override val id: Long,
             val request: BatchDownloadUseCase.StreamSelectionRequest,
         ) : BatchDialogRequest
+
+        data class Review(
+            override val id: Long,
+            val review: BatchDownloadUseCase.Review,
+        ) : BatchDialogRequest
     }
 
     private sealed interface PendingBatchDialog {
@@ -50,11 +55,17 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
             override val id: Long,
             val result: CompletableDeferred<BatchDownloadResolver.StreamSelection?>,
         ) : PendingBatchDialog
+
+        data class Review(
+            override val id: Long,
+            val result: CompletableDeferred<Boolean>,
+        ) : PendingBatchDialog
     }
 
     private val mBatchDownloadUseCase = BatchDownloadUseCase()
     private var mNextBatchDialogId = 0L
     private var mPendingBatchDialog: PendingBatchDialog? = null
+    private var mBatchDownloadJob: Job? = null
 
     private val mMultipleSelectModeLiveData = MutableLiveData(false)
     val multipleSelectModeLiveData = mMultipleSelectModeLiveData.liveData()
@@ -92,21 +103,22 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
             .filterKeys { it in visibleIds } + cached
 
         // 缓存和列表字段一起判断完整性，避免为另一入口已经取得的数据重复补齐。
-        uniqueVideos.filter { !it.stats.withFallback(cached[it.bvid]).isComplete }.forEach { video ->
-            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-                try {
-                    val result = repository.getStats(video.bvid)
-                    if (generation == mStatsGeneration && result is BiliVideoStatsRepository.Result.Success) {
-                        mVideoStatsLiveData.value = mVideoStatsLiveData.value.orEmpty() +
-                            (video.bvid to result.stats)
+        uniqueVideos.filter { !it.stats.withFallback(cached[it.bvid]).isComplete }
+            .forEach { video ->
+                val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        val result = repository.getStats(video.bvid)
+                        if (generation == mStatsGeneration && result is BiliVideoStatsRepository.Result.Success) {
+                            mVideoStatsLiveData.value = mVideoStatsLiveData.value.orEmpty() +
+                                (video.bvid to result.stats)
+                        }
+                    } finally {
+                        if (generation == mStatsGeneration) mStatsJobs.remove(video.bvid)
                     }
-                } finally {
-                    if (generation == mStatsGeneration) mStatsJobs.remove(video.bvid)
                 }
+                mStatsJobs[video.bvid] = job
+                job.start()
             }
-            mStatsJobs[video.bvid] = job
-            job.start()
-        }
     }
 
     /** 滚动、换页或视图暂停时释放补齐订阅，保留已显示快照以免卡片闪烁。 */
@@ -125,7 +137,10 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
     /** 将列表已展示的补齐统计随原稿件传入详情，避免页面打开后先退回未知值。 */
     fun enterDetails(element: BiliVideoModel) {
         val stats = element.stats.withFallback(mVideoStatsLiveData.value?.get(element.bvid))
-        startActivity(VideoDetailsActivity::class.java, VideoDetailsActivity.buildIntent(element, stats))
+        startActivity(
+            VideoDetailsActivity::class.java,
+            VideoDetailsActivity.buildIntent(element, stats)
+        )
     }
 
     fun enterDetails(element: BiliMediaModel) {
@@ -155,9 +170,18 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
         return true
     }
 
+    /** 刷新页面时清理空闲选择，运行中的批次仍使用原快照。 */
     fun cancelMultipleSelect() {
-        if (mBatchDownloadRunningLiveData.value == true) return
-        clearMultipleSelection()
+        if (mBatchDownloadRunningLiveData.value != true) clearMultipleSelection()
+    }
+
+    /** 用户点击取消时停止后续操作，保留运行批次的多选。 */
+    fun onCancelDownloadSelection() {
+        if (mBatchDownloadRunningLiveData.value == true) {
+            mBatchDownloadJob?.cancel()
+        } else {
+            clearMultipleSelection()
+        }
     }
 
     private fun toggleResourceSelection(element: BiliResourceModel) {
@@ -179,13 +203,14 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
         val sources = mMultipleSelectItemsLiveData.value.orEmpty().toList()
         if (sources.isEmpty()) return
 
-        viewModelScope.launch {
+        mBatchDownloadJob = viewModelScope.launch {
             mBatchDownloadRunningLiveData.value = true
             try {
                 when (val result = mBatchDownloadUseCase.execute(
                     sources = sources,
                     selectScope = ::selectDownloadScope,
                     selectStreams = ::selectDownloadStreams,
+                    confirmDownloads = ::confirmBatchDownloads,
                 )) {
                     BatchDownloadUseCase.Result.NoCandidates -> showResolveFailure()
                     BatchDownloadUseCase.Result.Cancelled -> Unit
@@ -197,6 +222,7 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
                     }
                 }
             } finally {
+                mBatchDownloadJob = null
                 mBatchDownloadRunningLiveData.value = false
             }
         }
@@ -252,6 +278,29 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
         // 页面重建前的旧 Dialog 可能延迟返回；类型和 ID 必须同时匹配当前请求。
         val pending = mPendingBatchDialog as? PendingBatchDialog.Streams ?: return
         if (pending.id == requestId) pending.result.complete(streams)
+    }
+
+    /** 在列出的集数及总大小确认后继续，窗口重建时可重放请求。 */
+    private suspend fun confirmBatchDownloads(review: BatchDownloadUseCase.Review): Boolean {
+        check(mPendingBatchDialog == null) { "A batch dialog is already pending" }
+        val pending = PendingBatchDialog.Review(
+            id = ++mNextBatchDialogId,
+            result = CompletableDeferred(),
+        )
+        mPendingBatchDialog = pending
+        mBatchDialogRequestLiveData.value =
+            BatchDialogRequest.Review(id = pending.id, review = review)
+        return try {
+            pending.result.await()
+        } finally {
+            clearBatchDialog(pending)
+        }
+    }
+
+    /** 只处理当前批次的下载大小确认。 */
+    fun onBatchDownloadsConfirmed(requestId: Long, confirmed: Boolean) {
+        val pending = mPendingBatchDialog as? PendingBatchDialog.Review ?: return
+        if (pending.id == requestId) pending.result.complete(confirmed)
     }
 
     private fun clearBatchDialog(pending: PendingBatchDialog) {

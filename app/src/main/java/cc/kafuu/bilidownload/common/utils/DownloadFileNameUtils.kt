@@ -29,6 +29,17 @@ object DownloadFileNameUtils {
         val partName: String
     )
 
+    /** 目录名按 UTF-8 字节限制标题长度，并为固定的 B 站标识预留空间。 */
+    internal fun buildDirectoryName(title: String, identifier: String): String {
+        val baseName = sanitizeBaseName(value = title)
+        if (baseName.isEmpty()) return identifier
+        return buildFileNameWithSuffix(
+            baseName = baseName,
+            extension = "",
+            suffix = " [$identifier]"
+        )
+    }
+
     fun buildFileName(
         template: String,
         context: TemplateContext,

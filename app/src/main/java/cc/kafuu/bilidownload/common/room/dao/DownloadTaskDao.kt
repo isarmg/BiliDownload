@@ -8,11 +8,18 @@ import androidx.room.Query
 import androidx.room.Update
 import cc.kafuu.bilidownload.common.room.dto.DownloadTaskWithVideoDetails
 import cc.kafuu.bilidownload.common.room.entity.DownloadTaskEntity
+import cc.kafuu.bilidownload.common.room.entity.EpisodeDirectoryNameEntity
 
 @Dao
 interface DownloadTaskDao {
     @Insert
     suspend fun insert(downloadTask: DownloadTaskEntity): Long
+
+    @Insert
+    suspend fun insertEpisodeDirectoryName(directory: EpisodeDirectoryNameEntity)
+
+    @Query("SELECT name FROM EpisodeDirectoryName WHERE biliKey = :biliKey")
+    suspend fun findEpisodeDirectoryName(biliKey: String): String?
 
     @Update
     suspend fun update(downloadTask: DownloadTaskEntity)
@@ -28,8 +35,7 @@ interface DownloadTaskDao {
 
     @Query(
         """
-        SELECT task.id, task.groupId, task.status, task.biliBvid, task.biliCid,
-               task.createTime, video.title, video.description, video.cover, part.partTitle
+        SELECT task.*, video.title, video.description, video.cover, part.partTitle
         FROM DownloadTask task
         INNER JOIN BiliVideoMain video ON task.biliBvid = video.biliBvid
         INNER JOIN BiliVideoPart part ON task.biliBvid = part.biliBvid AND task.biliCid = part.biliCid
@@ -41,8 +47,7 @@ interface DownloadTaskDao {
 
     @Query(
         """
-        SELECT task.id, task.groupId, task.status, task.biliBvid, task.biliCid,
-               task.createTime, video.title, video.description, video.cover, part.partTitle
+        SELECT task.*, video.title, video.description, video.cover, part.partTitle
         FROM DownloadTask task
         INNER JOIN BiliVideoMain video ON task.biliBvid = video.biliBvid
         INNER JOIN BiliVideoPart part ON task.biliBvid = part.biliBvid AND task.biliCid = part.biliCid
@@ -54,8 +59,7 @@ interface DownloadTaskDao {
 
     @Query(
         """
-        SELECT task.id, task.groupId, task.status, task.biliBvid, task.biliCid,
-               task.createTime, video.title, video.description, video.cover, part.partTitle
+        SELECT task.*, video.title, video.description, video.cover, part.partTitle
         FROM DownloadTask task
         INNER JOIN BiliVideoMain video ON task.biliBvid = video.biliBvid
         INNER JOIN BiliVideoPart part ON task.biliBvid = part.biliBvid AND task.biliCid = part.biliCid
@@ -66,8 +70,7 @@ interface DownloadTaskDao {
 
     @Query(
         """
-        SELECT task.id, task.groupId, task.status, task.biliBvid, task.biliCid,
-               task.createTime, video.title, video.description, video.cover, part.partTitle
+        SELECT task.*, video.title, video.description, video.cover, part.partTitle
         FROM DownloadTask task
         INNER JOIN BiliVideoMain video ON task.biliBvid = video.biliBvid
         INNER JOIN BiliVideoPart part ON task.biliBvid = part.biliBvid AND task.biliCid = part.biliCid

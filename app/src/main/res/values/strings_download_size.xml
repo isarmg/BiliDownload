@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="text_download_size_loading">Checking size…</string>
+    <string name="text_download_size_unavailable">Size unavailable</string>
+    <string name="text_download_size_estimated">About %1$s</string>
+    <string name="text_download_size_partial">%1$s plus %2$d streams of unknown size</string>
+    <string name="text_download_size_total">Total download size: %1$s</string>
+    <string name="text_download_batch_review_title">Confirm batch download</string>
+    <string name="text_download_batch_review_message">Ready: %1$d · Skipped: %2$d\n\nTotal download size: %3$s</string>
+    <string name="text_download_batch_calculating_size">Checking download sizes…</string>
+    <string name="text_download_batch_preparing_parts">Preparing %1$d / %2$d</string>
+</resources>

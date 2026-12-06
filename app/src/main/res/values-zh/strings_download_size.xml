@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="text_download_size_loading">正在获取大小…</string>
+    <string name="text_download_size_unavailable">大小未知</string>
+    <string name="text_download_size_estimated">约 %1$s</string>
+    <string name="text_download_size_partial">%1$s，另有 %2$d 条流大小未知</string>
+    <string name="text_download_size_total">下载总大小：%1$s</string>
+    <string name="text_download_batch_review_title">确认批量下载</string>
+    <string name="text_download_batch_review_message">待下载 %1$d 项 · 已跳过 %2$d 项\n\n下载总大小：%3$s</string>
+    <string name="text_download_batch_calculating_size">正在计算下载总大小…</string>
+    <string name="text_download_batch_preparing_parts">正在准备 %1$d / %2$d 项</string>
+</resources>

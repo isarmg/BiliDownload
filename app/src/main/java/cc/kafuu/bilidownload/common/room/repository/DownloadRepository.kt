@@ -8,11 +8,14 @@ import cc.kafuu.bilidownload.common.constant.DashType
 import cc.kafuu.bilidownload.common.constant.DownloadResourceType
 import cc.kafuu.bilidownload.common.model.AppModel
 import cc.kafuu.bilidownload.common.model.DownloadPathMode
+import cc.kafuu.bilidownload.common.model.EpisodeDirectory
 import cc.kafuu.bilidownload.common.model.TaskStatus
 import cc.kafuu.bilidownload.common.model.bili.BiliDashModel
+import cc.kafuu.bilidownload.common.model.bili.BiliVideoPartModel
 import cc.kafuu.bilidownload.common.room.entity.DownloadDashEntity
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import cc.kafuu.bilidownload.common.room.entity.DownloadTaskEntity
+import cc.kafuu.bilidownload.common.room.entity.EpisodeDirectoryNameEntity
 import cc.kafuu.bilidownload.common.storage.ResourceStorage
 import cc.kafuu.bilidownload.common.storage.ResourcePublishBatchResult
 import cc.kafuu.bilidownload.common.storage.ResourcePublishResult
@@ -40,27 +43,36 @@ object DownloadRepository {
         mDownloadTaskDao.update(downloadTask)
     }
 
+    /** 判断分集当前是否已有活动任务，创建时会在事务内再次确认。 */
+    suspend fun hasActiveTask(bvid: String, cid: Long): Boolean =
+        mDownloadTaskDao.countTasksByVideoPartAndStatuses(
+            bvid,
+            cid,
+            *getActiveTaskStatusCodes()
+        ) > 0
+
     /**
-     * Atomically skips an active video part or creates its task and DASH records.
-     * The task id is also persisted as groupId so PREPARE tasks survive process restarts.
+     * 在同一事务内检查活动任务、分配番剧目录并创建任务及 DASH 记录。
+     * 保存 groupId，使 PREPARE 任务也能在进程重建后恢复。
      */
     @Throws(IllegalStateException::class, SQLiteConstraintException::class)
     suspend fun createNewRecordIfAbsent(
         bvid: String,
         cid: Long,
-        resources: List<BiliDashModel>
+        resources: List<BiliDashModel>,
+        episode: BiliVideoPartModel.Episode? = null,
     ): Long? = CommonLibs.requireAppDatabase().withTransaction {
-        val activeStatuses = getActiveTaskStatusCodes()
-        val hasActiveTask = mDownloadTaskDao.countTasksByVideoPartAndStatuses(
-            bvid,
-            cid,
-            *activeStatuses
-        ) > 0
-        if (hasActiveTask) return@withTransaction null
-        val task = DownloadTaskEntity.createEntity(bvid, cid)
+        if (hasActiveTask(bvid = bvid, cid = cid)) return@withTransaction null
+        val task = DownloadTaskEntity.createEntity(
+            bvid = bvid,
+            cid = cid,
+            episodeDirectory = episode?.let { resolveEpisodeDirectory(episode = it) },
+        )
         val taskId = mDownloadTaskDao.insert(task)
             .also { if (it == -1L) throw IllegalStateException("Invalid download task id") }
         mDownloadTaskDao.update(task.copy(id = taskId, groupId = taskId))
+
+        // 将所选资源与任务一起提交，恢复时可以重新取得对应的播放流。
         resources.map {
             DownloadDashEntity(
                 dashId = it.dashId,
@@ -72,6 +84,41 @@ object DownloadRepository {
             )
         }.let { mDownloadDashDao.insertOrUpdate(*it.toTypedArray()) }
         taskId
+    }
+
+    /** 在创建任务的事务内复用每个剧季和分集第一次落库时分配的目录名。 */
+    private suspend fun resolveEpisodeDirectory(episode: BiliVideoPartModel.Episode): EpisodeDirectory {
+        val seasonId = "ss${episode.seasonId}"
+        val episodeId = "ep${episode.episodeId}"
+        return EpisodeDirectory(
+            seasonName = resolveDirectoryName(
+                biliKey = seasonId,
+                identifier = seasonId,
+                title = episode.seasonTitle
+            ),
+            episodeName = resolveDirectoryName(
+                biliKey = "$seasonId/$episodeId",
+                identifier = episodeId,
+                title = episode.episodeTitle,
+            ),
+        )
+    }
+
+    /** 由任务创建事务保证同一 B 站标识只分配一次名称。 */
+    private suspend fun resolveDirectoryName(
+        biliKey: String,
+        identifier: String,
+        title: String
+    ): String {
+        mDownloadTaskDao.findEpisodeDirectoryName(biliKey = biliKey)?.let { return it }
+        val name = DownloadFileNameUtils.buildDirectoryName(title = title, identifier = identifier)
+        mDownloadTaskDao.insertEpisodeDirectoryName(
+            EpisodeDirectoryNameEntity(
+                biliKey = biliKey,
+                name = name
+            )
+        )
+        return name
     }
 
     suspend fun queryDashList(entity: DownloadTaskEntity) =
@@ -111,14 +158,21 @@ object DownloadRepository {
             DashType.VIDEO -> DownloadResourceType.VIDEO
             else -> throw IllegalArgumentException("Unknown download resource type")
         }
-        val sourceFile = downloadDashEntity.getOutputFile()
+        val episodeDirectory = downloadTaskEntity.episodeDirectory
+        val sourceFile = downloadDashEntity.getOutputFile(episodeDirectory = episodeDirectory)
+        // 在 DOWNLOADING 状态被中断后，复用已登记的原路径，避免重复登记同一个分集流。
+        if (episodeDirectory != null) {
+            queryResourcesByTaskId(taskId = downloadTaskEntity.id)
+                .firstOrNull { resource -> resource.type == downloadResourceType && resource.file == sourceFile.path }
+                ?.let { return it }
+        }
         val resourceFile = prepareDownloadResourceFile(
             downloadTaskEntity = downloadTaskEntity,
             downloadResourceType = downloadResourceType,
             sourceFile = sourceFile,
             mimeType = downloadDashEntity.mimeType
         )
-        val resourceName = if (isExternalResourceFileNameEnabled()) {
+        val resourceName = if (episodeDirectory == null && isExternalResourceFileNameEnabled()) {
             resourceFile.nameWithoutExtension
         } else if (downloadDashEntity.type == DashType.AUDIO) {
             "AUDIO"
@@ -141,7 +195,10 @@ object DownloadRepository {
     ): File {
         if (!isExternalResourceFileNameEnabled()) {
             val suffix = MimeTypeUtils.getExtensionFromMimeType(mimeType) ?: "mkv"
-            return File(CommonLibs.requireResourceWorkingDir(), "$fallbackBaseName.$suffix")
+            return File(
+                CommonLibs.requireResourceWorkingDir(episodeDirectory = downloadTaskEntity.episodeDirectory),
+                "$fallbackBaseName.$suffix",
+            )
         }
 
         return buildExternalResourceFile(
@@ -161,6 +218,7 @@ object DownloadRepository {
             DownloadResourceType.AUDIO,
             DownloadResourceType.VIDEO,
             DownloadResourceType.MIXED -> true
+
             else -> false
         }
         return if (isExternalResourceFileNameEnabled() && isDownloadResourceType) {
@@ -176,7 +234,8 @@ object DownloadRepository {
         sourceFile: File,
         mimeType: String
     ): File {
-        if (!isExternalResourceFileNameEnabled()) return sourceFile
+        // 分集流保留确定的下载路径供断点恢复，公共文件名在发布时生成。
+        if (downloadTaskEntity.episodeDirectory != null || !isExternalResourceFileNameEnabled()) return sourceFile
 
         val targetFile = buildExternalResourceFile(
             downloadTaskEntity = downloadTaskEntity,
@@ -204,7 +263,7 @@ object DownloadRepository {
         }
         val suffix = MimeTypeUtils.getExtensionFromMimeType(mimeType) ?: fallbackSuffix
         return DownloadFileNameUtils.buildUniqueFile(
-            directory = CommonLibs.requireResourceWorkingDir(),
+            directory = CommonLibs.requireResourceWorkingDir(episodeDirectory = downloadTaskEntity.episodeDirectory),
             template = getTemplateForResourceType(downloadResourceType),
             context = getFileNameTemplateContext(downloadTaskEntity),
             extension = suffix,
@@ -272,7 +331,29 @@ object DownloadRepository {
         forcePublish: Boolean = false
     ): ResourcePublishResult {
         return try {
-            val published = ResourceStorage.publishIfNeeded(entity, forcePublish) { checkpoint ->
+            val task = getDownloadTaskByTaskId(id = entity.taskId)
+            val file = File(entity.file)
+            // 分集源保留下载时的固定名称，发布时按音频或视频模板为副本命名。
+            val displayFileName = if (
+                task?.episodeDirectory != null &&
+                (entity.type == DownloadResourceType.AUDIO || entity.type == DownloadResourceType.VIDEO) &&
+                file.name.startsWith("stream-${entity.taskId}-")
+            ) {
+                DownloadFileNameUtils.buildFileName(
+                    template = getTemplateForResourceType(downloadResourceType = entity.type),
+                    context = getFileNameTemplateContext(downloadTaskEntity = task),
+                    extension = file.extension,
+                    fallbackBaseName = file.nameWithoutExtension,
+                )
+            } else {
+                null
+            }
+            val published = ResourceStorage.publishIfNeeded(
+                resource = entity,
+                forcePublish = forcePublish,
+                episodeDirectory = task?.episodeDirectory,
+                displayFileName = displayFileName,
+            ) { checkpoint ->
                 updateOrInsertResource(checkpoint)
             }
             ResourcePublishResult.Success(published)
@@ -317,9 +398,15 @@ object DownloadRepository {
         queryResourcesByTaskId(taskId).forEach { resource ->
             if (!ResourceStorage.delete(resource)) success = false
         }
+        val episodeDirectory = getDownloadTaskByTaskId(id = taskId)?.episodeDirectory
         mDownloadDashDao.queryDashListByTaskEntityId(taskId).forEach { dash ->
-            if (!ResourceStorage.deleteFile(dash.getOutputFile(), dash.mimeType)) success = false
-            if (!ResourceStorage.deleteFile(dash.getLegacyOutputFile(), dash.mimeType)) {
+            val output = dash.getOutputFile(episodeDirectory = episodeDirectory)
+            if (!ResourceStorage.deleteFile(output, dash.mimeType)) success = false
+            if (episodeDirectory == null && !ResourceStorage.deleteFile(
+                    dash.getLegacyOutputFile(),
+                    dash.mimeType
+                )
+            ) {
                 success = false
             }
         }
@@ -356,12 +443,12 @@ object DownloadRepository {
         listOf(DownloadResourceType.VIDEO, DownloadResourceType.AUDIO).forEach { type ->
             mDownloadResourceDao.queryResourceByTaskIdAndResourceType(taskId, type)
                 .forEach { resource ->
-                if (ResourceStorage.delete(resource)) {
-                    mDownloadResourceDao.deleteById(resource.id)
-                } else {
-                    success = false
+                    if (ResourceStorage.delete(resource)) {
+                        mDownloadResourceDao.deleteById(resource.id)
+                    } else {
+                        success = false
+                    }
                 }
-            }
         }
         return success
     }

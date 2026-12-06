@@ -55,6 +55,23 @@ class DownloadFileNameUtilsTest {
     }
 
     @Test
+    fun buildDirectoryNameKeepsStableIdentifierWhenSanitizingTitles() {
+        assertEquals(
+            "剧_名 [ss17]",
+            DownloadFileNameUtils.buildDirectoryName(title = "剧/名", identifier = "ss17"),
+        )
+        assertEquals(
+            "ep5",
+            DownloadFileNameUtils.buildDirectoryName(title = "..", identifier = "ep5")
+        )
+        val longName =
+            DownloadFileNameUtils.buildDirectoryName(title = "测🎵".repeat(100), identifier = "ep5")
+
+        assertTrue(longName.toByteArray(Charsets.UTF_8).size <= 240)
+        assertTrue(longName.endsWith(" [ep5]"))
+    }
+
+    @Test
     fun buildUniqueFile_appendsIndexWhenNameAlreadyExists() {
         val directory = Files.createTempDirectory("bvd-file-name").toFile()
         try {

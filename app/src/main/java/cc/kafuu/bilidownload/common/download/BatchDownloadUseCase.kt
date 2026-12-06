@@ -12,10 +12,15 @@ import cc.kafuu.bilidownload.common.model.bili.BiliVideoPartModel
 import cc.kafuu.bilidownload.common.network.IServerCallback
 import cc.kafuu.bilidownload.common.network.manager.NetworkManager
 import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamDash
+import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamResource
+import cc.kafuu.bilidownload.common.room.repository.DownloadRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
@@ -38,6 +43,11 @@ class BatchDownloadUseCase(
         BiliVideoPartModel,
         List<BiliDashModel>
     ) -> Boolean = ::enqueuePart,
+    private val readDownloadSize: suspend (BiliPlayStreamResource, Int) -> DownloadSize =
+        DownloadSizeReader::read,
+    private val isAlreadyQueued: suspend (BiliVideoPartModel) -> Boolean = {
+        DownloadRepository.hasActiveTask(bvid = it.bvid, cid = it.cid)
+    },
 ) {
     enum class DownloadScope {
         PREFERRED_PART,
@@ -54,6 +64,24 @@ class BatchDownloadUseCase(
         /** 首次选择时为空，由 UI 使用通用标题。 */
         val partTitle: String?,
         val dash: BiliPlayStreamDash,
+    )
+
+    /** 按照实际选中的音视频流统计待提交的分集。 */
+    data class Review(
+        val partCount: Int,
+        val skippedCount: Int,
+        val downloadSize: DownloadSize,
+    )
+
+    private data class PlannedPart(
+        val part: BiliVideoPartModel,
+        val streams: BatchDownloadResolver.StreamSelection,
+        val durationSeconds: Int,
+    )
+
+    private data class DownloadPlan(
+        val parts: List<PlannedPart>,
+        val skippedCount: Int,
     )
 
     sealed interface Result {
@@ -73,6 +101,7 @@ class BatchDownloadUseCase(
         val total: Int,
         val addedCount: Int,
         val skippedCount: Int,
+        val isPreparing: Boolean = false,
     )
 
     /** 解析列表资源并确定下载范围，按分 P 身份去重后逐项入队。 */
@@ -82,6 +111,7 @@ class BatchDownloadUseCase(
         selectStreams: suspend (
             StreamSelectionRequest
         ) -> BatchDownloadResolver.StreamSelection?,
+        confirmDownloads: (suspend (Review) -> Boolean)? = null,
     ): Result {
         val resolveResult = resolveSources(sources)
         if (resolveResult.candidates.isEmpty()) return Result.NoCandidates
@@ -98,6 +128,7 @@ class BatchDownloadUseCase(
             parts = parts,
             resolveFailureCount = resolveResult.failures.size,
             selectStreams = selectStreams,
+            confirmDownloads = confirmDownloads,
         )
     }
 
@@ -111,11 +142,13 @@ class BatchDownloadUseCase(
         parts: List<BiliVideoPartModel>,
         selectStreams: suspend (StreamSelectionRequest) -> BatchDownloadResolver.StreamSelection?,
         onProgress: (Progress) -> Unit = {},
+        confirmDownloads: (suspend (Review) -> Boolean)? = null,
     ): Result = enqueueParts(
         parts = parts.distinctBy { it.bvid to it.cid },
         resolveFailureCount = 0,
         selectStreams = selectStreams,
         onProgress = onProgress,
+        confirmDownloads = confirmDownloads,
     )
 
     private suspend fun selectDownloadScope(
@@ -135,7 +168,7 @@ class BatchDownloadUseCase(
         )
     }
 
-    /** 获取首个可用规格后逐项处理，避免大批次预加载全部播放流及单项失败中断整批。 */
+    /** 先解析并确认全部待下载分集，用户确认后才允许建任务。 */
     private suspend fun enqueueParts(
         parts: List<BiliVideoPartModel>,
         resolveFailureCount: Int,
@@ -143,33 +176,114 @@ class BatchDownloadUseCase(
             StreamSelectionRequest
         ) -> BatchDownloadResolver.StreamSelection?,
         onProgress: (Progress) -> Unit = {},
+        confirmDownloads: (suspend (Review) -> Boolean)?,
     ): Result {
-        var skippedCount = resolveFailureCount
-        var addedCount = 0
-        var preferred: BatchDownloadResolver.StreamSelection? = null
-        onProgress(Progress(0, parts.size, addedCount, skippedCount))
+        val plan = preparePlan(
+            parts = parts,
+            resolveFailureCount = resolveFailureCount,
+            selectStreams = selectStreams,
+            checkQueuedTasks = confirmDownloads != null,
+            onProgress = onProgress,
+        ) ?: return Result.Cancelled
+        if (confirmDownloads != null && plan.parts.isNotEmpty()) {
+            val review = Review(
+                partCount = plan.parts.size,
+                skippedCount = plan.skippedCount,
+                downloadSize = readPlanSize(plan = plan),
+            )
+            if (!confirmDownloads(review)) return Result.Cancelled
+        }
 
-        // 输入已去重且固定；任何迟到的页面刷新都不改变本批次目标。
+        // 复用现有原子建任务入口，其他页面可能在预览期间先创建同一分集的任务。
+        var addedCount = 0
+        var skippedCount = plan.skippedCount
+        onProgress(Progress(0, plan.parts.size, addedCount, skippedCount))
+        for ((index, entry) in plan.parts.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            if (enqueueIfAvailable(part = entry.part, streams = entry.streams)) addedCount++
+            else skippedCount++
+            onProgress(Progress(index + 1, plan.parts.size, addedCount, skippedCount))
+        }
+        return Result.Completed(addedCount, skippedCount, parts.size)
+    }
+
+    /** 固定实际流选择，预览前跳过已在队列中的分集，数据库建任务时再次去重。 */
+    private suspend fun preparePlan(
+        parts: List<BiliVideoPartModel>,
+        resolveFailureCount: Int,
+        selectStreams: suspend (StreamSelectionRequest) -> BatchDownloadResolver.StreamSelection?,
+        checkQueuedTasks: Boolean,
+        onProgress: (Progress) -> Unit,
+    ): DownloadPlan? {
+        val plannedParts = mutableListOf<PlannedPart>()
+        var skippedCount = resolveFailureCount
+        var preferred: BatchDownloadResolver.StreamSelection? = null
+        onProgress(Progress(0, parts.size, 0, skippedCount, isPreparing = true))
+
+        // 先检查队列与播放流可用性，后续分集只在规格不匹配并要求询问时重新选流。
         for ((index, part) in parts.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val dash = loadAvailableDash(part)
+            val dash =
+                if (checkQueuedTasks && checkAlreadyQueued(part = part)) null else loadAvailableDash(
+                    part
+                )
             if (dash == null) {
                 skippedCount++
             } else {
-                // 第一个可播放分 P 决定规格，后续仅在配置要求时再次询问。
                 val streams = if (preferred == null) {
                     selectStreams(StreamSelectionRequest(null, dash))
-                        ?.also { preferred = it } ?: return Result.Cancelled
+                        ?.also { preferred = it } ?: return null
                 } else {
                     resolveStreams(part, dash, preferred, selectStreams)
                 }
-                currentCoroutineContext().ensureActive()
-                val created = streams?.let { enqueueIfAvailable(part, it) } ?: false
-                if (created) addedCount++ else skippedCount++
+                if (streams == null || (streams.videoStream == null && streams.audioStream == null)) {
+                    skippedCount++
+                } else {
+                    plannedParts += PlannedPart(
+                        part = part,
+                        streams = streams,
+                        durationSeconds = dash.duration
+                    )
+                }
             }
-            onProgress(Progress(index + 1, parts.size, addedCount, skippedCount))
+            onProgress(Progress(index + 1, parts.size, 0, skippedCount, isPreparing = true))
         }
-        return Result.Completed(addedCount, skippedCount, parts.size)
+        return DownloadPlan(parts = plannedParts, skippedCount = skippedCount)
+    }
+
+    /** 分组测量已选流，超过批次的探测时间后使用已知结果和估算。 */
+    private suspend fun readPlanSize(plan: DownloadPlan): DownloadSize {
+        val sources = plan.parts.flatMap { entry ->
+            listOfNotNull(entry.streams.videoStream, entry.streams.audioStream)
+                .map { resource -> resource to entry.durationSeconds }
+        }
+        val sizes = arrayOfNulls<DownloadSize>(sources.size)
+
+        // 已完成的探测结果保留，即使慢速 CDN 导致批次整体达到等待上限。
+        withTimeoutOrNull(BATCH_SIZE_TIMEOUT_MILLIS) {
+            for (group in sources.indices.chunked(SIZE_PROBE_GROUP_SIZE)) {
+                coroutineScope {
+                    for (index in group) {
+                        launch {
+                            val (resource, durationSeconds) = sources[index]
+                            sizes[index] = readDownloadSize(resource, durationSeconds)
+                        }
+                    }
+                }
+            }
+        }
+        return sources.foldIndexed(DownloadSize()) { index, total, (resource, durationSeconds) ->
+            total + (sizes[index] ?: DownloadSizeReader.estimate(resource, durationSeconds))
+        }
+    }
+
+    /** 预览排除已活动的任务，检查失败时交由最终的事务判断。 */
+    private suspend fun checkAlreadyQueued(part: BiliVideoPartModel): Boolean = try {
+        isAlreadyQueued(part)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     /** 将单项网络或解析错误转为跳过，取消始终交给调用方处理。 */
@@ -240,6 +354,9 @@ class BatchDownloadUseCase(
     }
 
     companion object {
+        private const val SIZE_PROBE_GROUP_SIZE = 12
+        private const val BATCH_SIZE_TIMEOUT_MILLIS = 8_000L
+
         private suspend fun loadPartDash(
             part: BiliVideoPartModel
         ): ResultWrapper<BiliPlayStreamDash, String> =
@@ -273,10 +390,11 @@ class BatchDownloadUseCase(
             part: BiliVideoPartModel,
             resources: List<BiliDashModel>,
         ): Boolean = DownloadManager.startDownload(
-            CommonLibs.requireContext(),
-            part.bvid,
-            part.cid,
-            resources,
+            context = CommonLibs.requireContext(),
+            bvid = part.bvid,
+            cid = part.cid,
+            resources = resources,
+            episode = part.episode,
         )
     }
 }

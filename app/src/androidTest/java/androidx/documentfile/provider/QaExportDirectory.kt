@@ -14,7 +14,10 @@ class QaExportDirectory(private val directory: DocumentFile) : DocumentFile(null
         val name = if (extension != null) displayName.removeSuffix(".$extension") else displayName
         return directory.createFile(mimeType, name)
     }
-    override fun createDirectory(displayName: String) = directory.createDirectory(displayName)
+
+    override fun createDirectory(displayName: String) =
+        directory.createDirectory(displayName)?.let(::QaExportDirectory)
+
     override fun getUri() = directory.uri
     override fun getName() = directory.name
     override fun getType() = directory.type
@@ -27,6 +30,9 @@ class QaExportDirectory(private val directory: DocumentFile) : DocumentFile(null
     override fun canWrite() = directory.canWrite()
     override fun delete() = directory.delete()
     override fun exists() = directory.exists()
-    override fun listFiles() = directory.listFiles()
+    override fun listFiles() = directory.listFiles().map { child ->
+        if (child.isDirectory) QaExportDirectory(child) else child
+    }.toTypedArray()
+
     override fun renameTo(displayName: String) = directory.renameTo(displayName)
 }

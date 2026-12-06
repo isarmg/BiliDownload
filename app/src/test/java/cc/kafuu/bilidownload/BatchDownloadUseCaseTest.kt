@@ -2,6 +2,7 @@ package cc.kafuu.bilidownload
 
 import cc.kafuu.bilidownload.common.download.BatchDownloadResolver
 import cc.kafuu.bilidownload.common.download.BatchDownloadUseCase
+import cc.kafuu.bilidownload.common.download.DownloadSize
 import cc.kafuu.bilidownload.common.model.BatchQualityMismatchMode
 import cc.kafuu.bilidownload.common.model.ResultWrapper
 import cc.kafuu.bilidownload.common.model.bili.BiliVideoModel
@@ -10,8 +11,8 @@ import cc.kafuu.bilidownload.common.network.model.BiliPlayDolby
 import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamDash
 import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamResource
 import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamSegmentBase
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -202,8 +203,11 @@ class BatchDownloadUseCaseTest {
         )
         assertEquals(BatchDownloadUseCase.Result.Completed(2, 3, 5), result)
         assertEquals(listOf(1L, 3L, 4L, 5L), submitted)
-        assertEquals((0..5).toList(), progress.map { it.processedCount })
-        assertEquals(BatchDownloadUseCase.Progress(5, 5, 2, 3), progress.last())
+        assertEquals((0..5).toList(), progress.filter { it.isPreparing }.map { it.processedCount })
+        assertEquals(
+            (0..4).toList(),
+            progress.filterNot { it.isPreparing }.map { it.processedCount })
+        assertEquals(BatchDownloadUseCase.Progress(4, 4, 2, 3), progress.last())
     }
 
     /** 大批次仅用首个可播放分 P 选择规格，后续按顺序执行且不丢项。 */
@@ -225,9 +229,9 @@ class BatchDownloadUseCaseTest {
         assertEquals(1, selections)
     }
 
-    /** 中途取消不吞成普通跳过，已经提交的任务保持原身份且后续项不再处理。 */
+    /** 准备时取消不吞成普通跳过，且此阶段没有可见的队列副作用。 */
     @Test
-    fun executeParts_propagatesCancellationAndStopsLaterSubmissions() = runBlocking {
+    fun executeParts_cancelsDuringPreparationWithoutEnqueueing() = runBlocking {
         val submitted = mutableListOf<Long>()
         val useCase = BatchDownloadUseCase(
             loadDash = {
@@ -245,7 +249,89 @@ class BatchDownloadUseCaseTest {
             cancelled = true
         }
         assertTrue(cancelled)
-        assertEquals(listOf(1L), submitted)
+        assertTrue(submitted.isEmpty())
+    }
+
+    /** 先展示实际可下载分集和音视频总大小，确认前保持下载队列为空。 */
+    @Test
+    fun executeParts_confirmsSizeUsingResolvedStreamsBeforeEnqueueing() = runBlocking {
+        val submitted = mutableListOf<Pair<Long, List<Long>>>()
+        val useCase = BatchDownloadUseCase(
+            loadDash = { current ->
+                if (current.cid == 2L) {
+                    error("已在队列中的分集应跳过播放流请求")
+                }
+                val quality = if (current.cid == 1L) 80L else 64L
+                ResultWrapper.Success(
+                    dash(
+                        video = listOf(resource(quality, 7, "video-${current.cid}")),
+                        audio = listOf(resource(30280, 0, "audio-${current.cid}")),
+                        duration = current.cid.toInt() * 10,
+                    )
+                )
+            },
+            mismatchModeProvider = { BatchQualityMismatchMode.AUTO_FALLBACK },
+            enqueueDownload = { current, streams ->
+                submitted += current.cid to streams.map { it.dashId }
+                true
+            },
+            readDownloadSize = { stream, durationSeconds ->
+                when (stream.id) {
+                    80L -> DownloadSize(knownBytes = 1000L)
+                    64L -> DownloadSize(knownBytes = 600L, hasEstimate = true)
+                    else -> if (durationSeconds == 10) DownloadSize(knownBytes = 100L)
+                    else DownloadSize(unknownStreams = 1)
+                }
+            },
+            isAlreadyQueued = { it.cid == 2L },
+        )
+        val result = useCase.executeParts(
+            parts = listOf(part(1), part(2), part(3)),
+            selectStreams = {
+                BatchDownloadResolver.StreamSelection(
+                    it.dash.video?.first(),
+                    it.dash.audio?.first()
+                )
+            },
+            confirmDownloads = {
+                assertTrue(submitted.isEmpty())
+                assertEquals(
+                    BatchDownloadUseCase.Review(
+                        partCount = 2,
+                        skippedCount = 1,
+                        downloadSize = DownloadSize(
+                            knownBytes = 1700L,
+                            hasEstimate = true,
+                            unknownStreams = 1
+                        ),
+                    ),
+                    it,
+                )
+                true
+            },
+        )
+        assertEquals(BatchDownloadUseCase.Result.Completed(2, 1, 3), result)
+        assertEquals(listOf(1L to listOf(80L, 30280L), 3L to listOf(64L, 30280L)), submitted)
+    }
+
+    /** 关闭总大小确认不会提交任务，即使部分资源的大小未知。 */
+    @Test
+    fun executeParts_decliningReviewLeavesQueueUnchanged() = runBlocking {
+        val useCase = BatchDownloadUseCase(
+            loadDash = { ResultWrapper.Success(dash(listOf(resource(80, 7, "playable")))) },
+            enqueueDownload = { _, _ -> error("取消确认不得创建任务") },
+            readDownloadSize = { _, _ -> DownloadSize(unknownStreams = 1) },
+            isAlreadyQueued = { false },
+        )
+        val result = useCase.executeParts(
+            parts = listOf(part(1)),
+            selectStreams = { BatchDownloadResolver.StreamSelection(it.dash.video?.first(), null) },
+            confirmDownloads = {
+                assertEquals(DownloadSize(unknownStreams = 1), it.downloadSize)
+                false
+            },
+        )
+        assertEquals(BatchDownloadUseCase.Result.Cancelled, result)
     }
 
     /** 空播放流应跳过，避免空资源列表被视为用户确认的有效下载任务。 */
@@ -255,7 +341,8 @@ class BatchDownloadUseCaseTest {
             loadDash = { ResultWrapper.Success(dash(emptyList())) },
             enqueueDownload = { _, _ -> error("不应创建空资源任务") },
         )
-        val result = useCase.executeParts(listOf(part(1)), selectStreams = { error("不应显示空规格") })
+        val result =
+            useCase.executeParts(listOf(part(1)), selectStreams = { error("不应显示空规格") })
         assertEquals(BatchDownloadUseCase.Result.Completed(0, 1, 1), result)
     }
 
@@ -305,11 +392,15 @@ class BatchDownloadUseCaseTest {
             codecId = codecId,
         )
 
-    private fun dash(video: List<BiliPlayStreamResource>) = BiliPlayStreamDash(
-        duration = 0,
+    private fun dash(
+        video: List<BiliPlayStreamResource>,
+        audio: List<BiliPlayStreamResource>? = null,
+        duration: Int = 0,
+    ) = BiliPlayStreamDash(
+        duration = duration,
         minBufferTime = 0.0,
         video = video,
-        audio = null,
+        audio = audio,
         supportFormats = emptyList(),
         dolby = BiliPlayDolby(type = 0, audio = null),
         flac = null,

@@ -17,8 +17,10 @@ import cc.kafuu.bilidownload.common.model.ResultWrapper
 import cc.kafuu.bilidownload.databinding.IncludeMultiSelectActionsBinding
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.BiliPartDialog
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ConfirmDialog
+import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.buildBatchDownloadReviewDialog
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.common.BiliResourceRVViewModel
 import com.scwang.smart.refresh.layout.api.RefreshLayout
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** 提供可下载资源列表的适配器及多选操作栏。 */
@@ -26,6 +28,7 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
     vmClass: Class<VM>
 ) : BiliRVFragment<VM>(vmClass) {
     private var mAdapter: BiliResourceRVAdapter? = null
+    private var mBatchDialogJob: Job? = null
     private val mLoadVisibleStats = Runnable { loadVisibleStats() }
     private val mStatsScrollListener = object : RecyclerView.OnScrollListener() {
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
@@ -131,7 +134,7 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
         val downloadView = actionBinding.tvDownloadMultiSelect
 
         cancelView.setOnClickListener {
-            mViewModel.cancelMultipleSelect()
+            mViewModel.onCancelDownloadSelection()
         }
         downloadView.setOnClickListener {
             mViewModel.onDownloadMultipleSelectItems()
@@ -148,7 +151,9 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
             mViewDataBinding.rvContent.adapter?.notifyDataSetChanged()
         }
         mViewModel.batchDownloadRunningLiveData.observe(viewLifecycleOwner) { running ->
-            cancelView.isEnabled = !running
+            cancelView.setText(
+                if (running) R.string.text_stop_adding_tasks else R.string.text_cancel,
+            )
             downloadView.isEnabled = !running
             if (running) {
                 downloadView.setText(R.string.text_batch_download_preparing)
@@ -164,15 +169,19 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
 
     private fun observeBatchDialogRequests() {
         mViewModel.batchDialogRequestLiveData.observe(viewLifecycleOwner) { request ->
+            mBatchDialogJob?.cancel()
             request ?: return@observe
             // View 被销毁时等待协程自动取消；新 View 会从 ViewModel 重放同一请求。
-            viewLifecycleOwner.lifecycleScope.launch {
+            mBatchDialogJob = viewLifecycleOwner.lifecycleScope.launch {
                 when (request) {
                     is BiliResourceRVViewModel.BatchDialogRequest.Scope ->
                         showDownloadScopeDialog(request)
 
                     is BiliResourceRVViewModel.BatchDialogRequest.Streams ->
                         showDownloadStreamsDialog(request)
+
+                    is BiliResourceRVViewModel.BatchDialogRequest.Review ->
+                        showDownloadReviewDialog(request)
                 }
             }
         }
@@ -188,46 +197,74 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
             request.totalPartCount,
             request.resolveFailureCount,
         )
-        val result = ConfirmDialog.buildDialog(
+        val dialog = ConfirmDialog.buildDialog(
             title = CommonLibs.getString(R.string.text_batch_download_scope_title),
             message = message,
             leftButtonText = CommonLibs.getString(R.string.text_download_default_part),
             rightButtonText = CommonLibs.getString(R.string.text_download_all_parts),
-        ).showAndWaitResult(
-            lifecycleOwner = this,
-            dialogTag = "BatchDownloadScopeDialog_${dialogRequest.id}",
-            waitWhenInvisible = true,
         )
-        val scope = (result as? ResultWrapper.Success)?.value?.let { downloadAllParts ->
-            if (downloadAllParts) {
-                BatchDownloadUseCase.DownloadScope.ALL_PARTS
-            } else {
-                BatchDownloadUseCase.DownloadScope.PREFERRED_PART
+        try {
+            val result = dialog.showAndWaitResult(
+                lifecycleOwner = this,
+                dialogTag = "BatchDownloadScopeDialog_${dialogRequest.id}",
+                waitWhenInvisible = true,
+            )
+            val scope = (result as? ResultWrapper.Success)?.value?.let { downloadAllParts ->
+                if (downloadAllParts) {
+                    BatchDownloadUseCase.DownloadScope.ALL_PARTS
+                } else {
+                    BatchDownloadUseCase.DownloadScope.PREFERRED_PART
+                }
             }
+            mViewModel.onDownloadScopeSelected(dialogRequest.id, scope)
+        } finally {
+            dialog.dismissAllowingStateLoss()
         }
-        mViewModel.onDownloadScopeSelected(dialogRequest.id, scope)
     }
 
     private suspend fun showDownloadStreamsDialog(
         dialogRequest: BiliResourceRVViewModel.BatchDialogRequest.Streams,
     ) {
         val request = dialogRequest.request
-        val result = BiliPartDialog.buildDialog(
-            request.partTitle
+        val dialog = BiliPartDialog.buildDialog(
+            title = request.partTitle
                 ?: CommonLibs.getString(R.string.text_select_the_resource_to_download),
-            request.dash.video,
-            request.dash.getAllAudio(),
-        ).showAndWaitResult(
-            lifecycleOwner = this,
-            dialogTag = "BatchDownloadStreamsDialog_${dialogRequest.id}",
-            waitWhenInvisible = true,
+            videoResources = request.dash.video,
+            audioResources = request.dash.getAllAudio(),
+            durationSeconds = request.dash.duration,
         )
-        val streams = (result as? ResultWrapper.Success)?.value?.let { selection ->
-            BatchDownloadResolver.StreamSelection(
-                selection.videoStream,
-                selection.audioStream,
+        try {
+            val result = dialog.showAndWaitResult(
+                lifecycleOwner = this,
+                dialogTag = "BatchDownloadStreamsDialog_${dialogRequest.id}",
+                waitWhenInvisible = true,
             )
+            val streams = (result as? ResultWrapper.Success)?.value?.let { selection ->
+                BatchDownloadResolver.StreamSelection(selection.videoStream, selection.audioStream)
+            }
+            mViewModel.onDownloadStreamsSelected(dialogRequest.id, streams)
+        } finally {
+            dialog.dismissAllowingStateLoss()
         }
-        mViewModel.onDownloadStreamsSelected(dialogRequest.id, streams)
+    }
+
+    /** 规格已选定后，在提交按钮上方显示整个批次的大小及集数。 */
+    private suspend fun showDownloadReviewDialog(
+        dialogRequest: BiliResourceRVViewModel.BatchDialogRequest.Review,
+    ) {
+        val dialog = buildBatchDownloadReviewDialog(review = dialogRequest.review)
+        try {
+            val result = dialog.showAndWaitResult(
+                lifecycleOwner = this,
+                dialogTag = "BatchDownloadReviewDialog_${dialogRequest.id}",
+                waitWhenInvisible = true,
+            )
+            mViewModel.onBatchDownloadsConfirmed(
+                requestId = dialogRequest.id,
+                confirmed = (result as? ResultWrapper.Success)?.value == true,
+            )
+        } finally {
+            dialog.dismissAllowingStateLoss()
+        }
     }
 }

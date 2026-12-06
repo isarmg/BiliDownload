@@ -9,6 +9,7 @@ import cc.kafuu.bilidownload.common.CommonLibs
 import cc.kafuu.bilidownload.common.constant.DownloadResourceType
 import cc.kafuu.bilidownload.common.model.AppModel
 import cc.kafuu.bilidownload.common.model.DownloadPathMode
+import cc.kafuu.bilidownload.common.model.EpisodeDirectory
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import cc.kafuu.bilidownload.common.storage.ResourceStorage
 import cc.kafuu.bilidownload.common.utils.FileUtils
@@ -123,6 +124,61 @@ class ExampleInstrumentedTest {
         } finally {
             publishedResource?.let { ResourceStorage.delete(it) }
             workingFile.delete()
+            AppModel.downloadPathMode = originalMode
+        }
+    }
+
+    /** 媒体目录模式下，番剧的视频和音频仍共用 Downloads 下的同一个分集目录。 */
+    @Test
+    fun episodeResourcesShareNestedDownloadsDirectory() = runBlocking {
+        val originalMode = AppModel.downloadPathMode
+        val episodeDirectory = EpisodeDirectory(
+            seasonName = "番剧 [ss${System.nanoTime()}]",
+            episodeName = "01 [ep7]",
+        )
+        val workingDirectory =
+            CommonLibs.requireResourceWorkingDir(episodeDirectory = episodeDirectory)
+        val publicEpisode = File(
+            CommonLibs.getPublicResourcesDir(),
+            episodeDirectory.segments.joinToString(separator = File.separator),
+        )
+        val published = mutableListOf<DownloadResourceEntity>()
+        try {
+            AppModel.downloadPathMode = DownloadPathMode.EXTERNAL_MEDIA
+            // 分别发布不同 MIME 的资源，确认它们既使用相同目录也可按路径恢复和删除。
+            mapOf(
+                "video.mp4" to "video/mp4",
+                "audio.m4a" to "audio/mp4"
+            ).forEach { (name, mimeType) ->
+                val source = File(workingDirectory, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
+                val resource = DownloadResourceEntity(
+                    taskId = Long.MAX_VALUE,
+                    type = DownloadResourceType.MIXED,
+                    name = name,
+                    mimeType = mimeType,
+                    storageSizeBytes = source.length(),
+                    creationTime = System.currentTimeMillis(),
+                    file = source.absolutePath,
+                )
+                val result = ResourceStorage.publishIfNeeded(
+                    resource = resource,
+                    episodeDirectory = episodeDirectory,
+                ) { }
+                published += result
+                assertEquals(
+                    publicEpisode.canonicalFile,
+                    File(result.file).parentFile?.canonicalFile
+                )
+                assertNotNull(result.contentUri)
+                assertTrue(ResourceStorage.delete(result.copy(contentUri = null)))
+                assertFalse(File(result.file).exists())
+            }
+        } finally {
+            published.forEach { ResourceStorage.delete(it) }
+            workingDirectory.deleteRecursively()
+            workingDirectory.parentFile?.delete()
+            publicEpisode.delete()
+            publicEpisode.parentFile?.delete()
             AppModel.downloadPathMode = originalMode
         }
     }

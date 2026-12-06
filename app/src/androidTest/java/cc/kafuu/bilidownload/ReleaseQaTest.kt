@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import cc.kafuu.bilidownload.common.constant.DownloadResourceType
 import cc.kafuu.bilidownload.common.download.BatchExportUseCase
 import cc.kafuu.bilidownload.common.download.ResourceExportUseCase
+import cc.kafuu.bilidownload.common.model.EpisodeDirectory
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import cc.kafuu.bilidownload.common.utils.DownloadFileNameUtils
 import cc.kafuu.bilidownload.common.utils.ExportFileNameUtils
@@ -30,6 +31,9 @@ import cc.kafuu.bilidownload.feature.compose.viewmodel.mediaplayer.MediaPlayerVi
 import cc.kafuu.bilidownload.service.MusicPlaybackService
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -82,6 +86,42 @@ class ReleaseQaTest {
         assertEquals("complete media", File(original.file).readText())
     }
 
+    /** 分批导出同一季时复用剧目录，同名成品分别写入各集目录。 */
+    @Test
+    fun batchExport_reusesSeasonDirectoryAcrossExports() = runBlocking {
+        val first = source(name = "first.mp4", content = "episode one")
+        val second = source(name = "second.mp4", content = "episode two")
+        val useCase = exporter { id -> listOf(if (id == 1L) first else second) }
+        val seasonName = "示例剧 [ss123]"
+        val firstEpisode = "第01集 [ep456]"
+        val secondEpisode = "第02集 [ep457]"
+        val sources = listOf(
+            target(id = 1).copy(
+                directorySegments = EpisodeDirectory(
+                    seasonName = seasonName,
+                    episodeName = firstEpisode
+                ).segments,
+            ),
+            target(id = 2).copy(
+                directorySegments = EpisodeDirectory(
+                    seasonName = seasonName,
+                    episodeName = secondEpisode
+                ).segments,
+            ),
+        )
+
+        for (source in sources) {
+            val result = useCase.execute(treeUri = Uri.EMPTY, sources = listOf(source)) {}
+            assertEquals(BatchExportUseCase.Result.Completed(successCount = 1, total = 1), result)
+        }
+
+        val season = destination.listFiles()!!.single()
+        assertEquals(seasonName, season.name)
+        assertEquals(setOf(firstEpisode, secondEpisode), season.list()!!.toSet())
+        assertEquals("episode one", File(season, "$firstEpisode/Video - Part.mp4").readText())
+        assertEquals("episode two", File(season, "$secondEpisode/Video - Part.mp4").readText())
+    }
+
     /** 重复目标只处理一次，缺失和查询异常不阻止其他资源导出，进度使用去重后的总数。 */
     @Test
     fun batchExport_countsMissingAndFailedSourcesAndContinues() = runBlocking {
@@ -112,8 +152,37 @@ class ReleaseQaTest {
             ), result
         )
         assertEquals(2, destination.listFiles()!!.size)
-        assertEquals((0..4).map { BatchExportUseCase.Progress(current = it, total = 4) }, progress)
+        val completedItems = progress.filter { it.transfer == null }
+        assertEquals((0..4).toList(), completedItems.map { it.current })
+        assertTrue(progress.all { it.total == 4 })
+        assertEquals(listOf(0, 1, 1, 1, 2), completedItems.map { it.successCount })
+        assertTrue(progress.any { it.transfer?.copiedBytes == File(original.file).length() })
         assertTrue(destination.listFiles()!!.all { it.readText() == "complete media" })
+    }
+
+    /** 批量取消只清除正在复制的文档，完整副本及两个来源均可继续读取。 */
+    @Test
+    fun batchExport_cancelPreservesFinishedDocAndCleansInterruptedDoc() = runBlocking {
+        val first = source(name = "first.mp4", content = "first resource")
+        val second = source(name = "second.mp4", content = "second resource")
+        val snapshots = mutableListOf<BatchExportUseCase.Progress>()
+        val job = launch {
+            exporter { id -> listOf(if (id == 1L) first else second) }.execute(
+                treeUri = Uri.EMPTY,
+                sources = listOf(target(id = 1L), target(id = 2L)),
+            ) { progress ->
+                snapshots.add(progress)
+                val copiedBytes = progress.transfer?.copiedBytes ?: 0L
+                if (progress.current == 1 && copiedBytes > 0L) currentCoroutineContext().cancel()
+            }
+        }
+        job.join()
+
+        assertTrue(job.isCancelled)
+        assertEquals(1, snapshots.last().successCount)
+        assertEquals("first resource", destination.listFiles()!!.single().readText())
+        assertEquals("first resource", File(first.file).readText())
+        assertEquals("second resource", File(second.file).readText())
     }
 
     /** 合成文件缺失时回退到有效源资源，并为重名导出保留已有目标内容。 */

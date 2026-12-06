@@ -462,8 +462,14 @@ class DownloadService : Service() {
             doMergeMediaTask(
                 task = task,
                 videoDash = videoDash,
-                videoSourceFile = videoResourceFile ?: resolveDashOutputFile(dash = videoDash),
-                audioSourceFile = audioResourceFile ?: resolveDashOutputFile(dash = audioDash)
+                videoSourceFile = videoResourceFile ?: resolveDashOutputFile(
+                    task = task,
+                    dash = videoDash
+                ),
+                audioSourceFile = audioResourceFile ?: resolveDashOutputFile(
+                    task = task,
+                    dash = audioDash
+                ),
             )
         } else {
             TaskStatus.COMPLETED
@@ -752,9 +758,9 @@ class DownloadService : Service() {
         return isSuccess
     }
 
-    private fun resolveDashOutputFile(dash: DownloadDashEntity): File {
-        val workingFile = dash.getOutputFile()
-        if (workingFile.exists()) return workingFile
+    private fun resolveDashOutputFile(task: DownloadTaskEntity, dash: DownloadDashEntity): File {
+        val workingFile = dash.getOutputFile(episodeDirectory = task.episodeDirectory)
+        if (workingFile.exists() || task.episodeDirectory != null) return workingFile
         return dash.getLegacyOutputFile().takeIf { it.exists() } ?: workingFile
     }
 }

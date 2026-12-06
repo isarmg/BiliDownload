@@ -132,6 +132,16 @@ class VideoDetailsViewModel(
     private val mBatchStreamRequestLiveData = MutableLiveData<BatchStreamRequest?>(null)
     val batchStreamRequestLiveData = mBatchStreamRequestLiveData.liveData()
 
+    /** 批量提交前可重放的大小确认请求。 */
+    data class BatchReviewRequest(
+        val id: Long,
+        val review: BatchDownloadUseCase.Review,
+    )
+
+    private var mPendingBatchReview: CompletableDeferred<Boolean>? = null
+    private val mBatchReviewRequestLiveData = MutableLiveData<BatchReviewRequest?>(null)
+    val batchReviewRequestLiveData = mBatchReviewRequestLiveData.liveData()
+
     // 最近被改变状态的列表索引
     private val mLatestChangeIndexLiveData = MutableLiveData(-1)
     val latestChangeIndexLiveData = mLatestChangeIndexLiveData.liveData()
@@ -162,13 +172,8 @@ class VideoDetailsViewModel(
                 message: String,
                 data: BiliSeasonData
             ) {
-                updateParts(parts = data.episodes.map {
-                    BiliVideoPartModel(
-                        bvid = it.bvid,
-                        cid = it.cid,
-                        name = "${it.title} ${it.longTitle}",
-                        remark = it.badge
-                    )
+                updateParts(parts = data.episodes.map { episode ->
+                    BiliVideoPartModel.fromEpisode(season = data, episode = episode)
                 })
                 mLoadingStatusLiveData.value = LoadingStatus.doneStatus()
             }
@@ -340,7 +345,8 @@ class VideoDetailsViewModel(
             processedCount = 0,
             total = snapshot.size,
             addedCount = 0,
-            skippedCount = 0
+            skippedCount = 0,
+            isPreparing = true,
         )
         mBatchDownloadJob = viewModelScope.launch {
             try {
@@ -349,6 +355,7 @@ class VideoDetailsViewModel(
                     parts = snapshot,
                     selectStreams = ::selectBatchStreams,
                     onProgress = { mBatchProgressLiveData.value = it },
+                    confirmDownloads = ::confirmBatchDownloads,
                 )
                 if (result is BatchDownloadUseCase.Result.Completed) {
                     popMessage(
@@ -408,6 +415,26 @@ class VideoDetailsViewModel(
         mPendingBatchStreams?.complete(streams)
     }
 
+    /** 等待宿主确认下载总量，取消协程后关闭当前确认窗口。 */
+    private suspend fun confirmBatchDownloads(review: BatchDownloadUseCase.Review): Boolean {
+        val result = CompletableDeferred<Boolean>()
+        mPendingBatchReview = result
+        mBatchReviewRequestLiveData.value =
+            BatchReviewRequest(id = ++mNextBatchRequestId, review = review)
+        return try {
+            result.await()
+        } finally {
+            mPendingBatchReview = null
+            mBatchReviewRequestLiveData.value = null
+        }
+    }
+
+    /** 忽略已失效的确认请求，防止旧窗口提交另一个批次。 */
+    fun onBatchDownloadsConfirmed(requestId: Long, confirmed: Boolean) {
+        if (mBatchReviewRequestLiveData.value?.id != requestId) return
+        mPendingBatchReview?.complete(confirmed)
+    }
+
     private fun currentPartSelection(): VideoPartSelectionUiState =
         mPartSelectionLiveData.value ?: VideoPartSelectionUiState()
 
@@ -454,7 +481,10 @@ class VideoDetailsViewModel(
     ) = suspendCancellableCoroutine { co ->
         popDialog(
             dialog = BiliPartDialog.buildDialog(
-                title = title, videoResources = dash.video, audioResources = dash.getAllAudio()
+                title = title,
+                videoResources = dash.video,
+                audioResources = dash.getAllAudio(),
+                durationSeconds = dash.duration,
             ),
             success = {
                 runCatching {
@@ -487,7 +517,8 @@ class VideoDetailsViewModel(
             context = CommonLibs.requireContext(),
             bvid = part.bvid,
             cid = part.cid,
-            resources = resources
+            resources = resources,
+            episode = part.episode,
         )
     }
 
@@ -921,19 +952,20 @@ class VideoDetailsViewModel(
                     return@launch
                 }
                 val targetSubtitle = subtitles.find { it.lan == "zh-CN" } ?: subtitles.first()
-                val bccSubtitle = when (val result = requestBccSubtitleData(url = targetSubtitle.subtitleUrl)) {
-                    is ResultWrapper.Error -> {
-                        popMessage(
-                            message = ToastMessageAction(
-                                content = result.error,
-                                duration = Toast.LENGTH_SHORT
+                val bccSubtitle =
+                    when (val result = requestBccSubtitleData(url = targetSubtitle.subtitleUrl)) {
+                        is ResultWrapper.Error -> {
+                            popMessage(
+                                message = ToastMessageAction(
+                                    content = result.error,
+                                    duration = Toast.LENGTH_SHORT
+                                )
                             )
-                        )
-                        return@launch
-                    }
+                            return@launch
+                        }
 
-                    is ResultWrapper.Success -> result.value
-                }
+                        is ResultWrapper.Success -> result.value
+                    }
                 if (bccSubtitle.body.isNullOrEmpty()) {
                     popMessage(
                         message = ToastMessageAction(
@@ -1018,7 +1050,12 @@ class VideoDetailsViewModel(
                         )
                     )
                 }
-                sendViewAction(action = ExportNotesAction(pdfFile = pdfFile, fileName = pdfFile.name))
+                sendViewAction(
+                    action = ExportNotesAction(
+                        pdfFile = pdfFile,
+                        fileName = pdfFile.name
+                    )
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
                 popMessage(
@@ -1054,6 +1091,7 @@ class VideoDetailsViewModel(
             resource.codecs.startsWith("av01") || resource.codecId == 13L -> 2
             else -> 3
         }
+
         val comparator = compareBy<BiliPlayStreamResource>(
             // 先分档：>=720 的一档优先于 <720 的一档
             { if (it.height >= 720) 0 else 1 },

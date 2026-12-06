@@ -17,6 +17,7 @@ import cc.kafuu.bilidownload.common.room.entity.BiliVideoPartEntity
 import cc.kafuu.bilidownload.common.room.entity.DownloadDashEntity
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import cc.kafuu.bilidownload.common.room.entity.DownloadTaskEntity
+import cc.kafuu.bilidownload.common.room.entity.EpisodeDirectoryNameEntity
 import cc.kafuu.bilidownload.common.room.entity.SearchRecordEntity
 
 @Database(
@@ -27,14 +28,16 @@ import cc.kafuu.bilidownload.common.room.entity.SearchRecordEntity
             DownloadTaskEntity::class,
             DownloadResourceEntity::class,
             DownloadDashEntity::class,
-            SearchRecordEntity::class
+            SearchRecordEntity::class,
+            EpisodeDirectoryNameEntity::class,
         ],
     exportSchema = true,
-    version = 4,
+    version = 5,
     autoMigrations = [
         AutoMigration(from = 1, to = 2, spec = AutoMigrationSpecVersion1To2::class),
         AutoMigration(from = 2, to = 3),
-        AutoMigration(from = 3, to = 4)
+        AutoMigration(from = 3, to = 4),
+        AutoMigration(from = 4, to = 5),
     ]
 )
 abstract class AppDatabase : RoomDatabase() {

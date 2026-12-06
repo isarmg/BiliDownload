@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="export_progress_preparing">Preparing export…</string>
+    <string name="export_progress_verifying">Verifying the exported file…</string>
+    <string name="export_progress_finalizing">Finishing the export…</string>
+    <string name="export_progress_cancelling">Cancelling…</string>
+    <string name="export_progress_known">%1$d%% · %2$s / %3$s · %4$s/s</string>
+    <string name="export_progress_unknown">%1$s exported · %2$s/s</string>
+    <string name="export_progress_items">Processed %1$d of %2$d</string>
+    <string name="export_cancelled">Export cancelled.</string>
+    <string name="batch_export_cancelled">Export cancelled. Saved files: %1$d.</string>
+    <string name="export_unfinished_target">%1$s An incomplete file could not be removed from the destination.</string>
+</resources>

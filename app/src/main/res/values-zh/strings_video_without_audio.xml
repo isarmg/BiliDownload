@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_video_without_audio">未选择音频</string>
+    <string name="message_video_without_audio">下载的视频将没有声音。</string>
+    <string name="action_return_to_audio_selection">返回选音频</string>
+    <string name="action_download_without_audio">仍然仅下载视频</string>
+</resources>

@@ -31,21 +31,38 @@
             android:layout_height="wrap_content"
             android:background="@{viewModel.isSelected(data) ? @color/secondary_color : @color/general_item_background_color}"
             android:onClick="@{()->viewModel.onSelected(data)}"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:padding="10dp">
 
-            <androidx.appcompat.widget.AppCompatTextView
-                android:layout_width="wrap_content"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textSize="@dimen/size_text_card_content"
-                android:text="@{data.type == DashType.VIDEO ? BiliCodeUtils.INSTANCE.getVideoQualityDescription(data.resource.id) : BiliCodeUtils.INSTANCE.getAudioQualityDescribe(data.resource.id)}"
-                android:textColor="@{viewModel.isSelected(data) ? @color/common_white : @color/general_text_color}"
-                tools:text="@string/video_description_1080p" />
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@{data.type == DashType.VIDEO ? BiliCodeUtils.INSTANCE.getVideoQualityDescription(data.resource.id) : BiliCodeUtils.INSTANCE.getAudioQualityDescribe(data.resource.id)}"
+                    android:textColor="@{viewModel.isSelected(data) ? @color/common_white : @color/general_text_color}"
+                    android:textSize="@dimen/size_text_card_content"
+                    tools:text="@string/video_description_1080p" />
+
+                <androidx.appcompat.widget.AppCompatTextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="@{viewModel.getResourceSizeText(data)}"
+                    android:textColor="@{viewModel.isSelected(data) ? @color/common_white : @color/general_text_color}"
+                    android:textSize="@dimen/size_text_card_content"
+                    tools:text="100 MB" />
+            </LinearLayout>
 
             <androidx.appcompat.widget.AppCompatTextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:textSize="@dimen/size_text_card_content"
                 android:text="@{data.resource.codecs}"
                 android:textColor="@{viewModel.isSelected(data) ? @color/common_white : @color/general_text_color}"

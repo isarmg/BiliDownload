@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.result.ActivityResult
 import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.map
 import androidx.lifecycle.viewModelScope
 import cc.kafuu.bilidownload.R
 import cc.kafuu.bilidownload.common.CommonLibs
@@ -19,6 +20,7 @@ import cc.kafuu.bilidownload.common.model.action.popmessage.ToastMessageAction
 import cc.kafuu.bilidownload.common.room.dto.DownloadTaskWithVideoDetails
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import cc.kafuu.bilidownload.common.room.repository.DownloadRepository
+import cc.kafuu.bilidownload.common.storage.ExportProgress
 import cc.kafuu.bilidownload.common.utils.DownloadFileNameUtils
 import cc.kafuu.bilidownload.common.utils.ExportFileNameUtils
 import cc.kafuu.bilidownload.common.utils.FFMpegUtils
@@ -30,6 +32,7 @@ import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ConvertDialog
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ExportOptionsDialog
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.SessionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
@@ -102,9 +105,17 @@ class LocalResourceVideModel : CoreViewModel() {
 
     private var mPendingExport: PendingExport? = null
 
-    // 是否正在导出
-    private val mIsExportingLiveData = MutableLiveData(false)
-    val isExportingLiveData = mIsExportingLiveData.liveData()
+    /** 导出由 ViewModel 持有，页面重建后用同一状态恢复进度。 */
+    data class ExportUiState(
+        val title: String,
+        val progress: ExportProgress? = null,
+        val cancelling: Boolean = false,
+    )
+
+    private val mExportUiState = MutableLiveData<ExportUiState?>()
+    val exportUiState = mExportUiState.liveData()
+    val isExportingLiveData = exportUiState.map { it != null }
+    private var mExportJob: Job? = null
 
     // 是否正在转换
     private val mIsConvertingLiveData = MutableLiveData(false)
@@ -258,7 +269,7 @@ class LocalResourceVideModel : CoreViewModel() {
      * 展示转换选项；已有转换会话时改为确认停止，防止同时对同一资源执行多个操作。
      */
     fun tryCovertResource() {
-        if (mPendingExport != null || mIsExportingLiveData.value == true) return
+        if (mPendingExport != null || mExportUiState.value != null) return
         val details = mLocalMediaDetailLiveData.value ?: return
         val resource = resourceLiveData.value ?: return
         val format = details.getAVFormatOrNull() ?: return
@@ -333,13 +344,16 @@ class LocalResourceVideModel : CoreViewModel() {
         val request = mPendingExport ?: return
         mPendingExport = null
         uri ?: return
-        mIsExportingLiveData.value = true
-        viewModelScope.launch {
+        mExportUiState.value = ExportUiState(title = request.title)
+        mExportJob = viewModelScope.launch {
+            var unfinishedTarget = false
+            var committedResult: ResourceExportUseCase.Result? = null
             // 用例协调 IO 与删源次序；无论成功、失败还是取消，都必须释放页面忙碌状态。
-            val result = try {
-                mResourceExportUseCase.execute(
+            try {
+                val result = mResourceExportUseCase.execute(
                     resource = request.resource,
-                    deleteSourceAfterExport = request.deleteSourceAfterExport
+                    deleteSourceAfterExport = request.deleteSourceAfterExport,
+                    onCommit = { committedResult = it },
                 ) {
                     FileUtils.writeFileToUri(
                         context = CommonLibs.requireContext(),
@@ -347,38 +361,95 @@ class LocalResourceVideModel : CoreViewModel() {
                         sourceFile = File(request.resource.file),
                         verifyContents = request.deleteSourceAfterExport,
                         sourceContentUri = request.resource.contentUri,
+                        sourceSizeHint = request.resource.storageSizeBytes,
+                        onProgress = { progress ->
+                            withContext(Dispatchers.Main.immediate) {
+                                mExportUiState.value =
+                                    mExportUiState.value?.copy(progress = progress)
+                            }
+                        },
+                        onTargetCleanupFailed = { unfinishedTarget = true },
                     )
                 }
+                showExportResult(result, request.title, unfinishedTarget)
+            } catch (cancelled: CancellationException) {
+                if (mExportUiState.value?.cancelling == true) {
+                    // IO 收尾成功后，协程仍可能在切回主线程时收到取消。
+                    val committed = committedResult
+                    if (committed != null) {
+                        showExportResult(committed, request.title, unfinishedTarget)
+                    } else {
+                        val message = CommonLibs.getString(id = R.string.export_cancelled)
+                        popMessage(
+                            ToastMessageAction(
+                                content = withTargetCleanupNotice(
+                                    message,
+                                    unfinishedTarget
+                                )
+                            )
+                        )
+                    }
+                }
+                throw cancelled
             } finally {
-                mIsExportingLiveData.value = false
-            }
-            // 普通导出、移动成功及源清理失败分别提示，不能把保留双副本误报成移动完成。
-            val message = when (result) {
-                ResourceExportUseCase.Result.EXPORT_FAILED ->
-                    CommonLibs.getString(id = R.string.export_resource_failed_message)
-
-                ResourceExportUseCase.Result.EXPORTED ->
-                    CommonLibs.getString(
-                        id = R.string.export_resource_success_message,
-                        args = arrayOf(request.title)
-                    )
-
-                ResourceExportUseCase.Result.SOURCE_DELETED ->
-                    CommonLibs.getString(
-                        id = R.string.export_source_deleted_message,
-                        args = arrayOf(request.title)
-                    )
-
-                ResourceExportUseCase.Result.SOURCE_DELETE_FAILED ->
-                    CommonLibs.getString(id = R.string.export_source_delete_failed_message)
-            }
-            if (result == ResourceExportUseCase.Result.SOURCE_DELETED) {
-                // 提示和关闭页面通过同一个动作派发，避免 LiveData.postValue 合并连续动作。
-                sendViewAction(action = ResourceMovedAction(message = message))
-            } else {
-                popMessage(message = ToastMessageAction(content = message))
+                mExportJob = null
+                mExportUiState.value = null
             }
         }
+    }
+
+    /** 请求停止复制或回读，实际收尾前仍保持忙碌状态。 */
+    fun cancelExport() {
+        val state = mExportUiState.value ?: return
+        if (state.cancelling) return
+        mExportUiState.value = state.copy(cancelling = true)
+        mExportJob?.cancel()
+    }
+
+    /** 普通导出、移动成功及源清理失败保留各自的提示和页面行为。 */
+    private fun showExportResult(
+        result: ResourceExportUseCase.Result,
+        title: String,
+        unfinishedTarget: Boolean,
+    ) {
+        val message = when (result) {
+            ResourceExportUseCase.Result.EXPORT_FAILED ->
+                CommonLibs.getString(id = R.string.export_resource_failed_message)
+
+            ResourceExportUseCase.Result.EXPORTED ->
+                CommonLibs.getString(
+                    id = R.string.export_resource_success_message,
+                    args = arrayOf(title)
+                )
+
+            ResourceExportUseCase.Result.SOURCE_DELETED ->
+                CommonLibs.getString(
+                    id = R.string.export_source_deleted_message,
+                    args = arrayOf(title)
+                )
+
+            ResourceExportUseCase.Result.SOURCE_DELETE_FAILED ->
+                CommonLibs.getString(id = R.string.export_source_delete_failed_message)
+        }
+        if (result == ResourceExportUseCase.Result.SOURCE_DELETED) {
+            // 提示和关闭页面通过同一个动作派发，避免 LiveData.postValue 合并连续动作。
+            sendViewAction(action = ResourceMovedAction(message = message))
+        } else {
+            popMessage(
+                ToastMessageAction(
+                    content = withTargetCleanupNotice(
+                        message,
+                        unfinishedTarget
+                    )
+                )
+            )
+        }
+    }
+
+    private fun withTargetCleanupNotice(message: String, unfinishedTarget: Boolean): String {
+        return if (unfinishedTarget) {
+            CommonLibs.getString(id = R.string.export_unfinished_target, args = arrayOf(message))
+        } else message
     }
 
     /**
@@ -462,16 +533,18 @@ class LocalResourceVideModel : CoreViewModel() {
         targetResult: ConvertDialog.Companion.Result
     ) {
         val resource = mResourceLiveData.value ?: return
-        val targetFile = File(CommonLibs.requireResourceWorkingDir(), targetName)
-        // 将临时文件移动到资源目录
-        if (!convertCacheFile.renameTo(targetFile)) {
-            onConvertFailed()
-            return
-        }
         val audioCodecName = targetResult.audioCodec?.let { ",${it.name}" } ?: ""
         val videoCodecName = targetResult.videoCodec?.let { ",${it.name}" } ?: ""
-        // 登记资源
         runBlocking {
+            val task = DownloadRepository.getDownloadTaskByTaskId(id = resource.taskId)
+            // 转换结果沿用原任务的分集目录，再登记供播放、导出和发布使用。
+            val directory =
+                CommonLibs.requireResourceWorkingDir(episodeDirectory = task?.episodeDirectory)
+            val targetFile = File(directory, targetName)
+            if (!convertCacheFile.renameTo(targetFile)) {
+                onConvertFailed()
+                return@runBlocking
+            }
             val registeredResource = DownloadRepository.registerResource(
                 downloadTaskId = resource.taskId,
                 resourceName = "Convert(${targetResult.format.name}$audioCodecName$videoCodecName)",
@@ -540,7 +613,7 @@ class LocalResourceVideModel : CoreViewModel() {
      */
     private fun isTaskProgressing(): Boolean {
         return mPendingExport != null ||
-            mIsExportingLiveData.value == true || mIsConvertingLiveData.value == true
+            mExportUiState.value != null || mIsConvertingLiveData.value == true
     }
 
 }

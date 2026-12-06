@@ -42,6 +42,7 @@
                 tools:text="@string/app_name" />
 
             <androidx.core.widget.NestedScrollView
+                android:id="@+id/scroll_part_resources"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -85,6 +86,19 @@
                         android:layout_height="wrap_content" />
                 </LinearLayout>
             </androidx.core.widget.NestedScrollView>
+
+            <androidx.appcompat.widget.AppCompatTextView
+                android:id="@+id/tv_selected_download_size"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:paddingHorizontal="10dp"
+                android:paddingTop="8dp"
+                android:textColor="@color/general_text_color"
+                android:textSize="@dimen/size_text_dialog_content"
+                android:visibility="gone"
+                tools:text="下载总大小：100 MB"
+                tools:visibility="visible" />
 
             <LinearLayout
                 android:layout_width="match_parent"

@@ -86,10 +86,10 @@ object BatchDownloadResolver {
 
     private fun resolveVideo(source: BiliVideoModel): ResolvedCandidate {
         var failureMessage = ""
-        val details = NetworkManager.biliVideoRepository.syncRequestVideoDetail(source.bvid) {
-                _, _, message ->
-            failureMessage = message
-        } ?: throw IllegalStateException(failureMessage.ifBlank { "无法获取稿件详情" })
+        val details =
+            NetworkManager.biliVideoRepository.syncRequestVideoDetail(source.bvid) { _, _, message ->
+                failureMessage = message
+            } ?: throw IllegalStateException(failureMessage.ifBlank { "无法获取稿件详情" })
 
         val parts = details.pages.map {
             BiliVideoPartModel(
@@ -108,24 +108,17 @@ object BatchDownloadResolver {
     private fun resolveMedia(source: BiliMediaModel): ResolvedCandidate {
         var failureMessage = ""
         val details = if (source.seasonId != 0L) {
-            NetworkManager.biliVideoRepository.syncRequestSeasonDetailBySeasonId(source.seasonId) {
-                    _, _, message ->
+            NetworkManager.biliVideoRepository.syncRequestSeasonDetailBySeasonId(source.seasonId) { _, _, message ->
                 failureMessage = message
             }
         } else {
-            NetworkManager.biliVideoRepository.syncRequestSeasonDetailByEpId(source.mediaId) {
-                    _, _, message ->
+            NetworkManager.biliVideoRepository.syncRequestSeasonDetailByEpId(source.mediaId) { _, _, message ->
                 failureMessage = message
             }
         } ?: throw IllegalStateException(failureMessage.ifBlank { "无法获取剧集详情" })
 
-        val parts = details.episodes.map {
-            BiliVideoPartModel(
-                bvid = it.bvid,
-                cid = it.cid,
-                name = "${it.title} ${it.longTitle}".trim(),
-                remark = it.badge
-            )
+        val parts = details.episodes.map { episode ->
+            BiliVideoPartModel.fromEpisode(season = details, episode = episode)
         }
         val preferredEpisodeId = source.preferredEpisodeId
         val preferredPart = details.episodes

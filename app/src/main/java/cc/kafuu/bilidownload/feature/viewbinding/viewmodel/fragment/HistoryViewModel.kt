@@ -22,6 +22,7 @@ import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.common.RVViewModel
 import com.bumptech.glide.load.resource.bitmap.CenterCrop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,6 +52,7 @@ class HistoryViewModel(
 
     private var mPendingExport: PendingExport? = null
     private var mNextExportRequestId = 0L
+    private var mExportJob: Job? = null
 
     companion object {
         /** 一次系统目录选择；宿主须先按 ID 消费请求，避免 LiveData 在重建时重放。 */
@@ -165,6 +167,7 @@ class HistoryViewModel(
                     videoName = task.title.ifBlank { task.downloadTask.biliBvid },
                     partName = task.partTitle.ifBlank { task.downloadTask.biliCid.toString() },
                 ),
+                directorySegments = task.downloadTask.episodeDirectory?.segments.orEmpty(),
             )
         }
         if (sources.isEmpty()) return
@@ -208,7 +211,7 @@ class HistoryViewModel(
                     total = request.sources.size
                 )
             )
-        viewModelScope.launch {
+        mExportJob = viewModelScope.launch {
             try {
                 // 进度切回主线程后再继续，避免完成状态被 IO 线程的迟到 postValue 覆盖。
                 val result = mBatchExportUseCase.execute(
@@ -217,8 +220,9 @@ class HistoryViewModel(
                     deleteSourceAfterExport = request.deleteSourceAfterExport,
                 ) { progress ->
                     withContext(Dispatchers.Main.immediate) {
-                        mExportUiStateLiveData.value =
-                            HistoryExportUiState.Exporting(progress = progress)
+                        val state = mExportUiStateLiveData.value as? HistoryExportUiState.Exporting
+                        if (state != null) mExportUiStateLiveData.value =
+                            state.copy(progress = progress)
                     }
                 }
                 showExportResult(
@@ -226,13 +230,30 @@ class HistoryViewModel(
                     deleteSourceAfterExport = request.deleteSourceAfterExport
                 )
             } catch (cancelled: CancellationException) {
+                val state = mExportUiStateLiveData.value as? HistoryExportUiState.Exporting
+                if (state?.cancelling == true) {
+                    val message = CommonLibs.getString(
+                        id = R.string.batch_export_cancelled,
+                        args = arrayOf(state.progress.successCount),
+                    )
+                    showExportMessage(message, state.progress.unfinishedTargetCount)
+                }
                 throw cancelled
             } catch (_: Exception) {
                 showBatchExportFailure()
             } finally {
+                mExportJob = null
                 mExportUiStateLiveData.value = HistoryExportUiState.Idle
             }
         }
+    }
+
+    /** 停止当前复制及尚未开始的项目；等待当前目标清理后再退出导出状态。 */
+    fun cancelExport() {
+        val state = mExportUiStateLiveData.value as? HistoryExportUiState.Exporting ?: return
+        if (state.cancelling) return
+        mExportUiStateLiveData.value = state.copy(cancelling = true)
+        mExportJob?.cancel()
     }
 
     /** 部分成功准确展示跳过和失败数量，完成后清空本次选择。 */
@@ -265,7 +286,16 @@ class HistoryViewModel(
                 }
             }
         }
-        popMessage(message = ToastMessageAction(content = message))
+        val unfinishedTargetCount =
+            (result as? BatchExportUseCase.Result.Completed)?.unfinishedTargetCount ?: 0
+        showExportMessage(message, unfinishedTargetCount)
+    }
+
+    private fun showExportMessage(message: String, unfinishedTargetCount: Int) {
+        val content = if (unfinishedTargetCount > 0) {
+            CommonLibs.getString(id = R.string.export_unfinished_target, args = arrayOf(message))
+        } else message
+        popMessage(message = ToastMessageAction(content = content))
     }
 
     private fun isExportBusy(): Boolean = mExportUiStateLiveData.value != HistoryExportUiState.Idle

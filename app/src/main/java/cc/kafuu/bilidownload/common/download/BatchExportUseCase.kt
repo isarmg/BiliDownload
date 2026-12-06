@@ -8,12 +8,15 @@ import cc.kafuu.bilidownload.common.constant.DownloadResourceType
 import cc.kafuu.bilidownload.common.model.AppModel
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import cc.kafuu.bilidownload.common.room.repository.DownloadRepository
+import cc.kafuu.bilidownload.common.storage.ExportFileTransfer
+import cc.kafuu.bilidownload.common.storage.ExportProgress
 import cc.kafuu.bilidownload.common.utils.DownloadFileNameUtils
 import cc.kafuu.bilidownload.common.utils.ExportFileNameUtils
 import cc.kafuu.bilidownload.common.utils.FileUtils
 import cc.kafuu.bilidownload.common.utils.MimeTypeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -31,10 +34,21 @@ class BatchExportUseCase(
     private val resourceExportUseCase: ResourceExportUseCase = ResourceExportUseCase(),
 ) {
     /** 开始选择目录前固定的导出目标与文件名参数。 */
-    data class Source(val taskId: Long, val fileNameContext: DownloadFileNameUtils.TemplateContext)
+    data class Source(
+        val taskId: Long,
+        val fileNameContext: DownloadFileNameUtils.TemplateContext,
+        val directorySegments: List<String> = emptyList(),
+    )
 
-    /** 已处理的任务数，包括成功、源缺失和复制失败的条目。 */
-    data class Progress(val current: Int, val total: Int)
+    /** [current] 为已处理项数，传输中的文件及其字节进度单独记录。 */
+    data class Progress(
+        val current: Int,
+        val total: Int,
+        val successCount: Int = 0,
+        val unfinishedTargetCount: Int = 0,
+        val fileName: String? = null,
+        val transfer: ExportProgress? = null,
+    )
 
     /** 导出结果中的总数以用户提交的去重任务快照为准，缺失源计入跳过数。 */
     sealed interface Result {
@@ -46,6 +60,7 @@ class BatchExportUseCase(
             val skippedCount: Int = 0,
             val deletedSourceCount: Int = 0,
             val sourceDeleteFailureCount: Int = 0,
+            val unfinishedTargetCount: Int = 0,
         ) : Result {
             val failedCount: Int get() = total - successCount - skippedCount
         }
@@ -81,44 +96,55 @@ class BatchExportUseCase(
         } ?: return@withContext Result.InvalidDestination
         val targets = sources.distinctBy { it.taskId }
         val templates = templatesProvider()
-        var successCount = 0
+        var progress = Progress(current = 0, total = targets.size)
         var skippedCount = 0
         var deletedSourceCount = 0
         var sourceDeleteFailureCount = 0
-        onProgress(Progress(current = 0, total = targets.size))
+        var currentItemCommitted = false
+        onProgress(progress)
 
         // 每项在处理时重新校验可读来源；其他任务的删除或发布不会使整批提前退出。
-        targets.forEachIndexed { index, source ->
-            currentCoroutineContext().ensureActive()
-            when (exportSource(
-                context = context,
-                directory = directory,
-                source = source,
-                templates = templates,
-                deleteSourceAfterExport = deleteSourceAfterExport
-            )) {
-                ExportOutcome.SUCCESS -> successCount++
-                ExportOutcome.SKIPPED -> skippedCount++
-                ExportOutcome.FAILED -> Unit
-                ExportOutcome.SOURCE_DELETED -> {
-                    successCount++
-                    deletedSourceCount++
+        try {
+            for (source in targets) {
+                currentCoroutineContext().ensureActive()
+                val outcome = exportSource(
+                    context = context,
+                    directory = directory,
+                    source = source,
+                    templates = templates,
+                    deleteSourceAfterExport = deleteSourceAfterExport,
+                    onTargetCleanupFailed = {
+                        progress =
+                            progress.copy(unfinishedTargetCount = progress.unfinishedTargetCount + 1)
+                    },
+                    onCommit = {
+                        progress = progress.copy(successCount = progress.successCount + 1)
+                        currentItemCommitted = true
+                    },
+                ) { fileName, transfer ->
+                    onProgress(progress.copy(fileName = fileName, transfer = transfer))
                 }
-
-                ExportOutcome.SOURCE_DELETE_FAILED -> {
-                    successCount++
-                    sourceDeleteFailureCount++
-                }
+                if (outcome == ExportOutcome.SKIPPED) skippedCount++
+                if (outcome == ExportOutcome.SOURCE_DELETED) deletedSourceCount++
+                if (outcome == ExportOutcome.SOURCE_DELETE_FAILED) sourceDeleteFailureCount++
+                progress = progress.copy(current = progress.current + 1)
+                currentItemCommitted = false
+                onProgress(progress)
             }
-            onProgress(Progress(current = index + 1, total = targets.size))
+        } catch (cancelled: CancellationException) {
+            // 即使取消发生在最后一个文件写完时，也把实际完成数和清理结果交回页面。
+            if (currentItemCommitted) progress = progress.copy(current = progress.current + 1)
+            withContext(NonCancellable) { onProgress(progress) }
+            throw cancelled
         }
         if (skippedCount == targets.size) Result.NoExportableResources
         else Result.Completed(
-            successCount = successCount,
+            successCount = progress.successCount,
             total = targets.size,
             skippedCount = skippedCount,
             deletedSourceCount = deletedSourceCount,
             sourceDeleteFailureCount = sourceDeleteFailureCount,
+            unfinishedTargetCount = progress.unfinishedTargetCount,
         )
     }
 
@@ -129,21 +155,27 @@ class BatchExportUseCase(
         source: Source,
         templates: ExportFileNameUtils.Templates,
         deleteSourceAfterExport: Boolean,
+        onTargetCleanupFailed: () -> Unit,
+        onCommit: () -> Unit,
+        onTransfer: suspend (fileName: String, progress: ExportProgress) -> Unit,
     ): ExportOutcome = try {
         val item = buildExportItem(context = context, source = source, templates = templates)
         if (item == null) {
             ExportOutcome.SKIPPED
         } else {
+            val destination = resolveEpisodeDirectory(directory, source.directorySegments)
             val result = resourceExportUseCase.execute(
                 resource = item.resource,
-                deleteSourceAfterExport = deleteSourceAfterExport
+                deleteSourceAfterExport = deleteSourceAfterExport,
+                onCommit = { onCommit() },
             ) {
                 copyItem(
                     context = context,
-                    directory = directory,
+                    directory = destination,
                     item = item,
-                    verifyContents = deleteSourceAfterExport
-                )
+                    verifyContents = deleteSourceAfterExport,
+                    onTargetCleanupFailed = onTargetCleanupFailed,
+                ) { progress -> onTransfer(item.fileName, progress) }
             }
             when (result) {
                 ResourceExportUseCase.Result.EXPORTED -> ExportOutcome.SUCCESS
@@ -156,6 +188,17 @@ class BatchExportUseCase(
         throw cancelled
     } catch (_: Exception) {
         ExportOutcome.FAILED
+    }
+
+    /** 只在授权目录下逐级进入目录，遇到同名普通文件时报告该项导出失败。 */
+    private fun resolveEpisodeDirectory(root: DocumentFile, segments: List<String>): DocumentFile {
+        return segments.fold(root) { parent, segment ->
+            if (segment.isBlank() || segment == "." || segment == ".." || '/' in segment || '\\' in segment) {
+                throw IOException("无效的剧集目录名")
+            }
+            val child = parent.findFile(segment) ?: parent.createDirectory(segment)
+            child?.takeIf { it.isDirectory } ?: throw IOException("无法创建剧集目录")
+        }
     }
 
     /** 优先导出合成资源；首选源不可读时继续检查视频、音频等仍有效的候选。 */
@@ -203,36 +246,47 @@ class BatchExportUseCase(
         directory: DocumentFile,
         item: ExportItem,
         verifyContents: Boolean,
+        onTargetCleanupFailed: () -> Unit,
+        onProgress: suspend (ExportProgress) -> Unit,
     ): Boolean {
         var target: DocumentFile? = null
         var completed = false
         try {
             val name =
                 FileUtils.resolveUniqueDocumentName(parent = directory, desiredName = item.fileName)
+            currentCoroutineContext().ensureActive()
             target = directory.createFile(item.mimeType, name) ?: return false
             val resolver = context.contentResolver
             val digest = if (verifyContents) MessageDigest.getInstance("SHA-256") else null
-            resolver.openInputStream(item.sourceUri)?.use { input ->
+            val totalBytes = item.resource.storageSizeBytes.takeIf { it > 0L }
+            val copiedBytes = resolver.openInputStream(item.sourceUri)?.use { input ->
                 val output =
                     resolver.openOutputStream(target.uri, "w") ?: throw IOException("无法打开目标")
                 output.use { destination ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        destination.write(buffer, 0, count)
-                        digest?.update(buffer, 0, count)
-                    }
+                    ExportFileTransfer.copy(
+                        input = input,
+                        output = destination,
+                        totalBytes = totalBytes,
+                        digest = digest,
+                        onProgress = onProgress,
+                    )
                 }
             } ?: throw IOException("无法打开源资源")
+
             // content URI 与文件路径使用相同核验规则，不能因路径缺失跳过删除前的校验。
-            if (digest != null && !verifyCopy(
-                    context = context,
-                    uri = target.uri,
-                    expectedDigest = digest.digest()
+            if (digest != null) {
+                onProgress(
+                    ExportProgress(
+                        copiedBytes = copiedBytes,
+                        totalBytes = totalBytes,
+                        verifying = true
+                    )
                 )
-            ) return false
+                val verified = resolver.openInputStream(target.uri)?.use { input ->
+                    ExportFileTransfer.verify(input = input, expectedDigest = digest.digest())
+                } ?: false
+                if (!verified) return false
+            }
             completed = true
             return true
         } catch (cancelled: CancellationException) {
@@ -241,23 +295,10 @@ class BatchExportUseCase(
             return false
         } finally {
             // 清理仅作用于本次创建的目标，不触碰已有同名文件和源资源。
-            if (!completed) runCatching { target?.delete() }
-        }
-    }
-
-    /** 回读新建副本并核验完整内容；不支持读取或校验失败时保留源资源。 */
-    private suspend fun verifyCopy(context: Context, uri: Uri, expectedDigest: ByteArray): Boolean {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val input = context.contentResolver.openInputStream(uri) ?: return false
-        input.use { source ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val count = source.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
+            if (!completed && target != null) {
+                val cleaned = runCatching { target.delete() }.getOrDefault(false)
+                if (!cleaned) onTargetCleanupFailed()
             }
         }
-        return MessageDigest.isEqual(expectedDigest, digest.digest())
     }
 }

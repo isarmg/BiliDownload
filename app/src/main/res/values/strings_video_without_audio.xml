@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title_video_without_audio">No audio selected</string>
+    <string name="message_video_without_audio">The downloaded video will have no sound.</string>
+    <string name="action_return_to_audio_selection">Choose audio</string>
+    <string name="action_download_without_audio">Download anyway</string>
+</resources>

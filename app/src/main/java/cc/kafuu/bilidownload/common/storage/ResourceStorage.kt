@@ -13,6 +13,7 @@ import androidx.annotation.RequiresApi
 import cc.kafuu.bilidownload.common.CommonLibs
 import cc.kafuu.bilidownload.common.model.AppModel
 import cc.kafuu.bilidownload.common.model.DownloadPathMode
+import cc.kafuu.bilidownload.common.model.EpisodeDirectory
 import cc.kafuu.bilidownload.common.room.entity.DownloadResourceEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -57,6 +58,8 @@ object ResourceStorage {
      * @param resource 待发布或恢复的资源记录。
      * @param forcePublish 为 `true` 时忽略当前内部存储设置，用于恢复 `PUBLISHING` 或
      * `PUBLISH_FAILED` 任务。
+     * @param episodeDirectory 番剧资源在 Downloads 下的剧季与分集目录。
+     * @param displayFileName 公共副本的首选文件名，为空时沿用工作文件名。
      * @param persistCheckpoint 将中间 URI 或最终公共资源信息持久化到数据库的回调；回调失败
      * 会撤销新建的公共副本并保留源文件。
      * @return 无需发布时返回原记录，否则返回包含公共路径和 URI 的最新记录。
@@ -65,6 +68,8 @@ object ResourceStorage {
     suspend fun publishIfNeeded(
         resource: DownloadResourceEntity,
         forcePublish: Boolean = false,
+        episodeDirectory: EpisodeDirectory? = null,
+        displayFileName: String? = null,
         persistCheckpoint: suspend (DownloadResourceEntity) -> Unit
     ): DownloadResourceEntity =
         withContext(Dispatchers.IO) {
@@ -90,11 +95,12 @@ object ResourceStorage {
                 return@withContext published
             }
 
-            val target = resolvePublicTarget(resource)
+            val target =
+                resolvePublicTarget(resource = resource, episodeDirectory = episodeDirectory)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                publishWithMediaStore(resource, source, target, persistCheckpoint)
+                publishWithMediaStore(resource, source, target, displayFileName, persistCheckpoint)
             } else {
-                publishLegacy(resource, source, target, persistCheckpoint)
+                publishLegacy(resource, source, target, displayFileName, persistCheckpoint)
             }
         }
 
@@ -132,11 +138,12 @@ object ResourceStorage {
         resource: DownloadResourceEntity,
         source: File,
         target: PublicTarget,
+        displayFileName: String?,
         persistCheckpoint: suspend (DownloadResourceEntity) -> Unit
     ): DownloadResourceEntity {
         val context = CommonLibs.requireContext()
         val resolver = context.contentResolver
-        val displayName = findAvailableDisplayName(source.name, target.directory)
+        val displayName = findAvailableDisplayName(displayFileName ?: source.name, target.directory)
         val storedUri = parseAccessibleContentUri(resource.contentUri)
         val uri = storedUri ?: run {
             val values = ContentValues().apply {
@@ -192,6 +199,7 @@ object ResourceStorage {
             val published = resource.copy(
                 file = publishedPath,
                 contentUri = uri.toString(),
+                name = if (displayFileName == null) resource.name else File(publishedPath).nameWithoutExtension,
                 storageSizeBytes = storedSize.takeIf { it >= 0L } ?: resource.storageSizeBytes
             )
             persistCheckpoint(published)
@@ -214,6 +222,7 @@ object ResourceStorage {
         resource: DownloadResourceEntity,
         source: File,
         target: PublicTarget,
+        displayFileName: String?,
         persistCheckpoint: suspend (DownloadResourceEntity) -> Unit
     ): DownloadResourceEntity {
         val outputFile = File(
@@ -222,7 +231,7 @@ object ResourceStorage {
                     throw IOException("Unable to create public directory: $this")
                 }
             },
-            findAvailableDisplayName(source.name, target.directory)
+            findAvailableDisplayName(displayFileName ?: source.name, target.directory)
         )
         source.copyTo(outputFile, overwrite = false)
         if (outputFile.length() != source.length()) {
@@ -233,6 +242,7 @@ object ResourceStorage {
         val published = resource.copy(
             file = outputFile.absolutePath,
             contentUri = uri?.toString(),
+            name = if (displayFileName == null) resource.name else outputFile.nameWithoutExtension,
             storageSizeBytes = outputFile.length()
         )
         try {
@@ -318,8 +328,21 @@ object ResourceStorage {
             null
         }
 
-        val isVideoDirectory = isFileInside(file, CommonLibs.getPublicVideoResourcesDir())
-        val relativePath = if (isVideoDirectory) relativeVideoPath else relativeDownloadPath
+        val videoDirectory = CommonLibs.getPublicVideoResourcesDir()
+        val isVideoDirectory = isFileInside(file, videoDirectory)
+        val rootDirectory =
+            if (isVideoDirectory) videoDirectory else CommonLibs.getPublicResourcesDir()
+        val rootRelativePath = if (isVideoDirectory) relativeVideoPath else relativeDownloadPath
+        // 按相对路径查找时保留分集子目录，避免同名的其他分集被恢复或删除。
+        val relativeParent = try {
+            file.canonicalFile.parentFile?.relativeToOrNull(rootDirectory.canonicalFile)
+        } catch (_: IOException) {
+            file.absoluteFile.parentFile?.relativeToOrNull(rootDirectory.absoluteFile)
+        } ?: return null
+        if (relativeParent.startsWith(File(".."))) return null
+        val nestedPath = relativeParent.invariantSeparatorsPath
+        val relativePath =
+            if (nestedPath.isEmpty()) rootRelativePath else "$rootRelativePath$nestedPath/"
         val collections = if (isVideoDirectory) {
             listOf(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -469,9 +492,26 @@ object ResourceStorage {
     /**
      * 根据存储模式和 MIME 类型选择公共目录及 MediaStore 集合。
      *
-     * `EXTERNAL_MEDIA` 只把视频放入 Movies，其余模式和资源仍使用 Downloads。
+     * 番剧的所有资源保存在 Downloads 下的同一分集目录。普通视频仍可按设置放入 Movies。
      */
-    private fun resolvePublicTarget(resource: DownloadResourceEntity): PublicTarget {
+    private fun resolvePublicTarget(
+        resource: DownloadResourceEntity,
+        episodeDirectory: EpisodeDirectory?,
+    ): PublicTarget {
+        if (episodeDirectory != null) {
+            val segments = episodeDirectory.segments
+            return PublicTarget(
+                directory = File(
+                    CommonLibs.getPublicResourcesDir(),
+                    segments.joinToString(separator = File.separator)
+                ),
+                relativePath = relativeDownloadPath + segments.joinToString(
+                    separator = "/",
+                    postfix = "/"
+                ),
+                mediaCollection = MediaCollection.DOWNLOADS,
+            )
+        }
         val isVideo = resource.mimeType.startsWith("video/", ignoreCase = true)
         return if (AppModel.downloadPathMode == DownloadPathMode.EXTERNAL_MEDIA && isVideo) {
             PublicTarget(

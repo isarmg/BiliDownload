@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.DocumentsContract
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
@@ -15,13 +16,16 @@ import androidx.documentfile.provider.DocumentFile
 import cc.kafuu.bilidownload.common.manager.AccountManager
 import cc.kafuu.bilidownload.common.network.NetworkConfig
 import cc.kafuu.bilidownload.common.network.manager.NetworkManager
+import cc.kafuu.bilidownload.common.storage.ExportFileTransfer
+import cc.kafuu.bilidownload.common.storage.ExportProgress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
-import java.io.InputStream
-import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
 
@@ -182,71 +186,124 @@ object FileUtils {
     /**
      * 将路径或内容 URI 的数据复制到目标文档，方法自身不删除源文件或修改数据库。
      *
-     * - 同步执行文件及提供器 IO，调用方须安排到后台线程。
+     * - 在 IO 线程执行，复制及核验之间传播取消。进度回调也在 IO 线程执行。
      * - 普通复制先检查可读目标是否为源文件别名，再以截断模式写入，兼容只支持写入的提供器。
      * - 核验复制要求目标支持非截断的读写描述符和回读，在写入前再次核对文件身份，写完后比较摘要。
-     * - 写入失败可能留下部分目标文件；返回 false 时业务层必须保留源文件，不能据此执行移动清理。
+     * - 仅调用方确认 URI 属于本次新建文档时才清理未完成目标；文件别名始终保留。
      *
      * @param context 上下文对象
      * @param uri 目标URI
      * @param sourceFile 源文件
      * @param verifyContents 是否以 SHA-256 回读核验；业务层计划删除源文件时必须开启。
      * @param sourceContentUri 首选来源 URI，失效时回退到源文件
+     * @param sourceSizeHint 无法从描述符读取长度时使用的字节数估计。
+     * @param onProgress 报告当前文档写入速率及核验阶段。
+     * @param onTargetCleanupFailed URI 属于本次新建文档时可提供此回调，报告未完成副本无法删除。
      * @return 流关闭且本次要求的检查通过时为 true；普通复制成功不包含内容回读保证。
      */
-    fun writeFileToUri(
+    suspend fun writeFileToUri(
         context: Context,
         uri: Uri,
         sourceFile: File,
         verifyContents: Boolean = false,
         sourceContentUri: String? = null,
-    ): Boolean {
-        return try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            openSourceInput(
+        sourceSizeHint: Long? = null,
+        onProgress: suspend (ExportProgress) -> Unit = {},
+        onTargetCleanupFailed: (() -> Unit)? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        var cleanupAllowed = false
+        var completed = false
+        val resolver = context.contentResolver
+        val digest = if (verifyContents) MessageDigest.getInstance("SHA-256") else null
+        try {
+            var totalBytes: Long? = null
+            val copiedBytes = openSourceInput(
                 context = context,
                 file = sourceFile,
                 contentUri = sourceContentUri
             ).use { input ->
                 val sourceStat = Os.fstat(input.fd)
-                // 普通复制也先识别可读目标的文件身份，避免选择同一资源的另一个 URI 时清空源。
-                if (isSameSource(context = context, uri = uri, source = sourceStat)) return false
-                if (!verifyContents) {
-                    // 明确要求截断旧目标，避免覆盖较长文件时残留尾部；只写提供器仍可走此分支。
-                    val output = context.contentResolver.openOutputStream(uri, "wt") ?: return false
-                    output.use { copyStream(inputStream = input, outputStream = it) }
-                    return true
+                val regularSource = OsConstants.S_ISREG(sourceStat.st_mode)
+                totalBytes =
+                    if (regularSource) sourceStat.st_size else sourceSizeHint?.takeIf { it > 0L }
+
+                // 先排除源与目标指向同一资源，之后的截断与失败清理才可触及目标。
+                if (uri.toString() == sourceContentUri || isSameSource(
+                        context = context,
+                        uri = uri,
+                        source = sourceStat
+                    )
+                ) {
+                    return@withContext false
+                }
+                if (digest == null) {
+                    cleanupAllowed = true
+                    currentCoroutineContext().ensureActive()
+                    val output = resolver.openOutputStream(uri, "wt") ?: return@withContext false
+                    return@use output.use { destination ->
+                        ExportFileTransfer.copy(
+                            input = input,
+                            output = destination,
+                            totalBytes = totalBytes,
+                            onProgress = onProgress,
+                        )
+                    }
                 }
 
-                // 先以不截断的方式打开并比较文件标识，防止不同 URI 实际指向同一个源文件。
-                val descriptor =
-                    context.contentResolver.openFileDescriptor(uri, "rw") ?: return false
+                // 回读核验需要非截断描述符；在写入前再比较实际打开的文件身份。
+                val descriptor = resolver.openFileDescriptor(uri, "rw") ?: return@withContext false
                 ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { output ->
                     val targetStat = Os.fstat(descriptor.fileDescriptor)
-                    val isSourceAlias =
-                        sourceStat.st_dev == targetStat.st_dev && sourceStat.st_ino == targetStat.st_ino
-                    if (isSourceAlias) return false
+                    val sourceAlias = sourceStat.st_dev == targetStat.st_dev &&
+                        sourceStat.st_ino == targetStat.st_ino
+                    if (sourceAlias) return@withContext false
+                    cleanupAllowed = true
+                    currentCoroutineContext().ensureActive()
                     output.channel.truncate(0)
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var copiedBytes = 0L
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                        digest.update(buffer, 0, count)
-                        copiedBytes += count
-                    }
+                    val written = ExportFileTransfer.copy(
+                        input = input,
+                        output = output,
+                        totalBytes = totalBytes,
+                        digest = digest,
+                        onProgress = onProgress,
+                    )
+
                     // 普通文件核对复制前后长度；管道来源不能依赖 st_size 或随机访问能力。
-                    val sourceLengthChanged = OsConstants.S_ISREG(sourceStat.st_mode) &&
-                        (copiedBytes != sourceStat.st_size || input.channel.size() != copiedBytes)
-                    if (sourceLengthChanged) return false
+                    if (regularSource && (written != sourceStat.st_size || input.channel.size() != written)) {
+                        return@withContext false
+                    }
+                    written
                 }
             }
+
             // 输出描述符关闭后重新读取目标，不能只相信提供器报告的长度或写入成功返回值。
-            verifyUriContents(context = context, uri = uri, expectedDigest = digest.digest())
-        } catch (e: Exception) {
-            e.printStackTrace()
+            if (digest != null) {
+                onProgress(
+                    ExportProgress(
+                        copiedBytes = copiedBytes,
+                        totalBytes = totalBytes,
+                        verifying = true
+                    )
+                )
+                val verified = resolver.openInputStream(uri)?.use { input ->
+                    ExportFileTransfer.verify(input = input, expectedDigest = digest.digest())
+                } ?: false
+                if (!verified) return@withContext false
+            }
+            completed = true
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
             false
+        } finally {
+            if (!completed && cleanupAllowed && onTargetCleanupFailed != null) {
+                val cleaned =
+                    runCatching { DocumentsContract.deleteDocument(resolver, uri) }.getOrDefault(
+                        false
+                    )
+                if (!cleaned) onTargetCleanupFailed()
+            }
         }
     }
 
@@ -284,35 +341,12 @@ object FileUtils {
             } ?: false
         }.getOrDefault(false)
 
-    /** 回读整个目标并比较摘要，不依赖提供器的长度元数据；无法核验时上层须保留源文件。 */
-    private fun verifyUriContents(context: Context, uri: Uri, expectedDigest: ByteArray): Boolean {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val input = context.contentResolver.openInputStream(uri) ?: return false
-        input.use { source ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val count = source.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return MessageDigest.isEqual(expectedDigest, digest.digest())
-    }
-
     /** 返回目标目录中尚未被占用的显示文件名；写入文档提供方前再次清理并保留原扩展名。 */
     fun resolveUniqueDocumentName(parent: DocumentFile, desiredName: String): String {
         return DownloadFileNameUtils.resolveUniqueFileName(
             desiredName = DownloadFileNameUtils.sanitizeFileName(fileName = desiredName),
         ) {
             parent.findFile(it) != null
-        }
-    }
-
-    private fun copyStream(inputStream: InputStream, outputStream: OutputStream) {
-        val buffer = ByteArray(2048)
-        var length: Int
-        while (inputStream.read(buffer).also { length = it } > 0) {
-            outputStream.write(buffer, 0, length)
         }
     }
 
@@ -341,7 +375,7 @@ object FileUtils {
                 response.body()?.let { body ->
                     tempFile.outputStream().use { outputStream ->
                         body.byteStream().use { inputStream ->
-                            copyStream(inputStream = inputStream, outputStream = outputStream)
+                            inputStream.copyTo(outputStream, bufferSize = 2048)
                         }
                     }
                     true

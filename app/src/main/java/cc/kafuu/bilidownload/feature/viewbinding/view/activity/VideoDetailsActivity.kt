@@ -28,6 +28,7 @@ import cc.kafuu.bilidownload.common.network.model.BccSubtitle
 import cc.kafuu.bilidownload.common.utils.FileUtils
 import cc.kafuu.bilidownload.databinding.ActivityVideoDetailsBinding
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.BiliPartDialog
+import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.buildBatchDownloadReviewDialog
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ConfirmDialog
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.activity.VideoDetailsViewModel
 import kotlinx.coroutines.Job
@@ -61,8 +62,10 @@ class VideoDetailsActivity : CoreActivity<ActivityVideoDetailsBinding, VideoDeta
 
     // 临时保存弹幕数据，用于在用户选择文件后导出
     private var mPendingDanmakuList: List<BiliXmlDanmaku>? = null
+
     // 临时保存字幕数据，用于在用户选择文件后导出
     private var mPendingBccSubtitle: BccSubtitle? = null
+
     // 临时保存生成的笔记PDF文件，用于在用户选择文件后导出
     private var mPendingNotesFile: File? = null
 
@@ -72,6 +75,7 @@ class VideoDetailsActivity : CoreActivity<ActivityVideoDetailsBinding, VideoDeta
     private lateinit var mSaveNotesLauncher: ActivityResultLauncher<Intent>
 
     private var mBatchDialogJob: Job? = null
+    private var mBatchReviewDialogJob: Job? = null
 
     private var mPendingCoverUrl: String? = null
     private var mPendingFileName: String? = null
@@ -104,8 +108,8 @@ class VideoDetailsActivity : CoreActivity<ActivityVideoDetailsBinding, VideoDeta
             )
             mViewModel.biliVideoPageListLiveData.value.orEmpty()
                 .filter { mViewModel.partSelectionLiveData.value?.isSelected(it) == true }.forEach {
-                onItemLoadingStatusChanged(it)
-            }
+                    onItemLoadingStatusChanged(it)
+                }
         }
     }
 
@@ -121,13 +125,27 @@ class VideoDetailsActivity : CoreActivity<ActivityVideoDetailsBinding, VideoDeta
         }
         mViewModel.batchProgressLiveData.observe(this) { progress ->
             mViewDataBinding.btnCancelPartSelection.setText(
-                if (progress == null) R.string.text_cancel else R.string.text_stop_adding_tasks,
+                if (progress == null || progress.isPreparing) R.string.text_cancel else R.string.text_stop_adding_tasks,
             )
             if (progress != null) {
-                mViewDataBinding.tvPartBatchProgress.text = getString(
-                    R.string.text_part_batch_progress, progress.processedCount,
-                    progress.total, progress.addedCount, progress.skippedCount,
-                )
+                mViewDataBinding.tvPartBatchProgress.text = when {
+                    !progress.isPreparing -> getString(
+                        R.string.text_part_batch_progress,
+                        progress.processedCount,
+                        progress.total,
+                        progress.addedCount,
+                        progress.skippedCount,
+                    )
+
+                    progress.processedCount == progress.total ->
+                        getString(R.string.text_download_batch_calculating_size)
+
+                    else -> getString(
+                        R.string.text_download_batch_preparing_parts,
+                        progress.processedCount,
+                        progress.total,
+                    )
+                }
             }
         }
         // 销毁宿主或清除请求时关闭旧弹窗；新宿主仍可重放同一请求。
@@ -135,13 +153,20 @@ class VideoDetailsActivity : CoreActivity<ActivityVideoDetailsBinding, VideoDeta
             mBatchDialogJob?.cancel()
             mBatchDialogJob = request?.let { lifecycleScope.launch { showBatchStreams(it) } }
         }
+        mViewModel.batchReviewRequestLiveData.observe(this) { request ->
+            mBatchReviewDialogJob?.cancel()
+            mBatchReviewDialogJob = request?.let { lifecycleScope.launch { showBatchReview(it) } }
+        }
     }
 
     /** 弹窗仅归当前 Activity 所有，结果按请求 ID 回传以防旧回调污染新批次。 */
     private suspend fun showBatchStreams(request: VideoDetailsViewModel.BatchStreamRequest) {
         val dialog = BiliPartDialog.buildDialog(
-            request.request.partTitle ?: getString(R.string.text_select_the_resource_to_download),
-            request.request.dash.video, request.request.dash.getAllAudio(),
+            title = request.request.partTitle
+                ?: getString(R.string.text_select_the_resource_to_download),
+            videoResources = request.request.dash.video,
+            audioResources = request.request.dash.getAllAudio(),
+            durationSeconds = request.request.dash.duration,
         )
         try {
             val result = dialog.showAndWaitResult(
@@ -151,6 +176,24 @@ class VideoDetailsActivity : CoreActivity<ActivityVideoDetailsBinding, VideoDeta
                 BatchDownloadResolver.StreamSelection(it.videoStream, it.audioStream)
             }
             mViewModel.onBatchStreamsSelected(request.id, streams)
+        } finally {
+            dialog.dismissAllowingStateLoss()
+        }
+    }
+
+    /** 用户看到已计划分集的总大小后，才允许 ViewModel 提交本批次。 */
+    private suspend fun showBatchReview(request: VideoDetailsViewModel.BatchReviewRequest) {
+        val dialog = buildBatchDownloadReviewDialog(review = request.review)
+        try {
+            val result = dialog.showAndWaitResult(
+                lifecycleOwner = this,
+                dialogTag = "DetailBatchReview_${request.id}",
+                waitWhenInvisible = true,
+            )
+            mViewModel.onBatchDownloadsConfirmed(
+                requestId = request.id,
+                confirmed = (result as? ResultWrapper.Success)?.value == true,
+            )
         } finally {
             dialog.dismissAllowingStateLoss()
         }

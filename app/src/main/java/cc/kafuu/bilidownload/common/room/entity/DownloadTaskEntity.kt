@@ -1,7 +1,9 @@
 package cc.kafuu.bilidownload.common.room.entity
 
+import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import cc.kafuu.bilidownload.common.model.EpisodeDirectory
 import cc.kafuu.bilidownload.common.model.TaskStatus
 
 @Entity(tableName = "DownloadTask")
@@ -17,15 +19,19 @@ data class DownloadTaskEntity(
     // CID
     val biliCid: Long,
     // 下载任务创建时间
-    val createTime: Long = System.currentTimeMillis()
+    val createTime: Long = System.currentTimeMillis(),
+    // 普通投稿和历史任务沿用没有分集目录的路径。
+    @Embedded(prefix = "episodeDirectory_") val episodeDirectory: EpisodeDirectory? = null,
 ) {
     companion object {
         fun createEntity(
             bvid: String,
             cid: Long,
+            episodeDirectory: EpisodeDirectory? = null,
         ) = DownloadTaskEntity(
             biliBvid = bvid,
             biliCid = cid,
+            episodeDirectory = episodeDirectory,
         )
     }
 

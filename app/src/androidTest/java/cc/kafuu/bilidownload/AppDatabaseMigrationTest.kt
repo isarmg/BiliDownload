@@ -19,6 +19,37 @@ class AppDatabaseMigrationTest {
         AppDatabase::class.java
     )
 
+    /** 升级前的任务沿用原路径，目录注册表支持给新分集保留稳定的名字。 */
+    @Test
+    fun migrate4To5PreservesFlatTaskAndCreatesEpisodeDirectoryNames() {
+        helper.createDatabase(DATABASE_V4, 4).use { database ->
+            database.execSQL(
+                """
+                    INSERT INTO DownloadTask(id, groupId, status, biliBvid, biliCid, createTime)
+                    VALUES (5, 5, 3, 'BV1legacy', 77, 654321)
+                """.trimIndent()
+            )
+        }
+
+        helper.runMigrationsAndValidate(DATABASE_V4, 5, true).use { database ->
+            database.query("SELECT * FROM DownloadTask WHERE id = 5").use { cursor ->
+                cursor.moveToFirst()
+                assertEquals(
+                    "BV1legacy",
+                    cursor.getString(cursor.getColumnIndexOrThrow("biliBvid"))
+                )
+                assertNull(cursor.getString(cursor.getColumnIndexOrThrow("episodeDirectory_seasonName")))
+                assertNull(cursor.getString(cursor.getColumnIndexOrThrow("episodeDirectory_episodeName")))
+            }
+            database.execSQL("INSERT INTO EpisodeDirectoryName(biliKey, name) VALUES ('ss17', '番剧 [ss17]')")
+            database.query("SELECT name FROM EpisodeDirectoryName WHERE biliKey = 'ss17'")
+                .use { cursor ->
+                    cursor.moveToFirst()
+                    assertEquals("番剧 [ss17]", cursor.getString(0))
+                }
+        }
+    }
+
     /** 验证 v3 资源升级到 v4 后原字段不变，新增 contentUri 默认为空。 */
     @Test
     fun migrate3To4PreservesResourceAndAddsNullContentUri() {
@@ -49,11 +80,23 @@ class AppDatabaseMigrationTest {
                 cursor.moveToFirst()
                 assertEquals(23L, cursor.getLong(cursor.getColumnIndexOrThrow("taskId")))
                 assertEquals(2, cursor.getInt(cursor.getColumnIndexOrThrow("type")))
-                assertEquals("legacy resource", cursor.getString(cursor.getColumnIndexOrThrow("name")))
-                assertEquals("video/mp4", cursor.getString(cursor.getColumnIndexOrThrow("mimeType")))
-                assertEquals(4096L, cursor.getLong(cursor.getColumnIndexOrThrow("storageSizeBytes")))
+                assertEquals(
+                    "legacy resource",
+                    cursor.getString(cursor.getColumnIndexOrThrow("name"))
+                )
+                assertEquals(
+                    "video/mp4",
+                    cursor.getString(cursor.getColumnIndexOrThrow("mimeType"))
+                )
+                assertEquals(
+                    4096L,
+                    cursor.getLong(cursor.getColumnIndexOrThrow("storageSizeBytes"))
+                )
                 assertEquals(123456L, cursor.getLong(cursor.getColumnIndexOrThrow("creationTime")))
-                assertEquals("/legacy/video.mp4", cursor.getString(cursor.getColumnIndexOrThrow("file")))
+                assertEquals(
+                    "/legacy/video.mp4",
+                    cursor.getString(cursor.getColumnIndexOrThrow("file"))
+                )
                 assertNull(cursor.getString(cursor.getColumnIndexOrThrow("contentUri")))
             }
         }
@@ -96,20 +139,27 @@ class AppDatabaseMigrationTest {
             database.query("SELECT * FROM DownloadTask WHERE id = 5").use { cursor ->
                 cursor.moveToFirst()
                 assertEquals(99L, cursor.getLong(cursor.getColumnIndexOrThrow("groupId")))
-                assertEquals("BV1legacy", cursor.getString(cursor.getColumnIndexOrThrow("biliBvid")))
+                assertEquals(
+                    "BV1legacy",
+                    cursor.getString(cursor.getColumnIndexOrThrow("biliBvid"))
+                )
                 assertEquals(77L, cursor.getLong(cursor.getColumnIndexOrThrow("biliCid")))
             }
             database.query("SELECT * FROM DownloadResource WHERE id = 6").use { cursor ->
                 cursor.moveToFirst()
                 assertEquals(5L, cursor.getLong(cursor.getColumnIndexOrThrow("taskId")))
                 assertEquals("v1 resource", cursor.getString(cursor.getColumnIndexOrThrow("name")))
-                assertEquals("/legacy/audio.m4s", cursor.getString(cursor.getColumnIndexOrThrow("file")))
+                assertEquals(
+                    "/legacy/audio.m4s",
+                    cursor.getString(cursor.getColumnIndexOrThrow("file"))
+                )
                 assertNull(cursor.getString(cursor.getColumnIndexOrThrow("contentUri")))
             }
         }
     }
 
     private companion object {
+        private const val DATABASE_V4 = "migration-v4-to-v5.db"
         private const val DATABASE_V3 = "migration-v3-to-v4.db"
         private const val DATABASE_V1 = "migration-v1-to-v4.db"
     }

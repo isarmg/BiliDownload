@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="export_progress_preparing">正在准备导出…</string>
+    <string name="export_progress_verifying">正在核验导出的文件…</string>
+    <string name="export_progress_finalizing">正在完成写入…</string>
+    <string name="export_progress_cancelling">正在取消…</string>
+    <string name="export_progress_known">%1$d%% · %2$s / %3$s · %4$s/s</string>
+    <string name="export_progress_unknown">已导出 %1$s · %2$s/s</string>
+    <string name="export_progress_items">已处理 %1$d / %2$d 项</string>
+    <string name="export_cancelled">已取消导出。</string>
+    <string name="batch_export_cancelled">已取消导出，已保存 %1$d 个文件。</string>
+    <string name="export_unfinished_target">%1$s 目标目录中有未能清理的未完成文件。</string>
+</resources>

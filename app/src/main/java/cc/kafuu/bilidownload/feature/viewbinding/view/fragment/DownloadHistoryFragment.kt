@@ -1,6 +1,5 @@
 package cc.kafuu.bilidownload.feature.viewbinding.view.fragment
 
-import android.app.AlertDialog
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -19,6 +18,7 @@ import cc.kafuu.bilidownload.common.room.dto.DownloadTaskWithVideoDetails
 import cc.kafuu.bilidownload.common.utils.DebounceQueue
 import cc.kafuu.bilidownload.databinding.IncludeMultiSelectActionsBinding
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ConfirmDialog
+import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.ExportProgressDialog
 import cc.kafuu.bilidownload.feature.viewbinding.view.fragment.common.RVFragment
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.fragment.HistoryExportUiState
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.fragment.HistoryMultiSelectUiState
@@ -57,7 +57,7 @@ class DownloadHistoryFragment : RVFragment<HistoryViewModel>(HistoryViewModel::c
     private var mAdapter: DownloadHistoryRVAdapter? = null
     private var mMultiSelectActionsBinding: IncludeMultiSelectActionsBinding? = null
     private var mShouldShowMultiSelectActions = false
-    private var mExportProgressDialog: AlertDialog? = null
+    private var mExportProgressDialog: ExportProgressDialog? = null
 
     private val mBackPressedCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -178,9 +178,11 @@ class DownloadHistoryFragment : RVFragment<HistoryViewModel>(HistoryViewModel::c
         }
 
         mViewModel.exportUiStateLiveData.observe(viewLifecycleOwner) { state ->
-            updateActionAvailability(mViewModel.multiSelectUiStateLiveData.value ?: HistoryMultiSelectUiState())
+            updateActionAvailability(
+                mViewModel.multiSelectUiStateLiveData.value ?: HistoryMultiSelectUiState()
+            )
             if (state is HistoryExportUiState.Exporting) {
-                showExportProgressDialog(state.progress.current, state.progress.total)
+                showExportProgressDialog(state)
             } else {
                 dismissExportProgressDialog()
             }
@@ -242,6 +244,7 @@ class DownloadHistoryFragment : RVFragment<HistoryViewModel>(HistoryViewModel::c
                     mExportDirLauncher.launch(null)
                 }
             }
+
             else -> super.onViewAction(action)
         }
     }
@@ -281,18 +284,19 @@ class DownloadHistoryFragment : RVFragment<HistoryViewModel>(HistoryViewModel::c
         )
     }
 
-    private fun showExportProgressDialog(current: Int, total: Int) {
-        val message = CommonLibs.getString(R.string.batch_export_progress_message, current, total)
-        if (mExportProgressDialog == null) {
-            mExportProgressDialog = AlertDialog.Builder(requireContext())
-                .setTitle(CommonLibs.getString(R.string.batch_export_progress_title))
-                .setMessage(message)
-                .setCancelable(false)
-                .create()
-            mExportProgressDialog?.show()
-        } else {
-            mExportProgressDialog?.setMessage(message)
-        }
+    /** 复制状态由 ViewModel 保存，视图重建时用当前文件进度恢复弹窗。 */
+    private fun showExportProgressDialog(state: HistoryExportUiState.Exporting) {
+        val dialog = mExportProgressDialog ?: ExportProgressDialog(
+            context = requireContext(),
+            onCancel = mViewModel::cancelExport,
+        ).also { mExportProgressDialog = it }
+        val progress = state.progress
+        dialog.render(
+            progress = progress.transfer,
+            fileName = progress.fileName,
+            items = getString(R.string.export_progress_items, progress.current, progress.total),
+            cancelling = state.cancelling,
+        )
     }
 
     private fun dismissExportProgressDialog() {
