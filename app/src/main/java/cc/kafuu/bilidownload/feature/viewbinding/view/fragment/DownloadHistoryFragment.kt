@@ -171,10 +171,7 @@ class DownloadHistoryFragment : RVFragment<HistoryViewModel>(HistoryViewModel::c
             }
             updateActionAvailability(state)
             renderMultiSelectActions(state)
-            mAdapter?.updateMultiSelectState(
-                state.isEnabled,
-                state.selectedIds,
-            )
+            mAdapter?.updateMultiSelectState(selectedIds = state.selectedIds)
         }
 
         mViewModel.exportUiStateLiveData.observe(viewLifecycleOwner) { state ->
@@ -254,13 +251,9 @@ class DownloadHistoryFragment : RVFragment<HistoryViewModel>(HistoryViewModel::c
         requireContext(),
     ).also { mAdapter = it }
 
-    @Subscribe(threadMode = ThreadMode.POSTING)
+    @Subscribe(threadMode = ThreadMode.MAIN)
     fun handleTaskRunning(event: DownloadStatusChangeEvent) {
-        val changeIndex = mViewModel.latestDownloadTaskLiveData.value?.indexOfFirst {
-            it.downloadTask.groupId == event.group.id
-        }
-        if (changeIndex == null || changeIndex == -1) return
-        lifecycleScope.launch { mAdapter?.notifyItemChanged(changeIndex) }
+        mAdapter?.updateDownloadProgress(groupId = event.group.id)
     }
 
     private fun showBatchDeleteConfirmDialog() {

@@ -20,7 +20,7 @@ data class DownloadTaskEntity(
     val biliCid: Long,
     // 下载任务创建时间
     val createTime: Long = System.currentTimeMillis(),
-    // 普通投稿和历史任务沿用没有分集目录的路径。
+    // 单分 P 投稿和未记录分集目录的历史任务使用原保存路径。
     @Embedded(prefix = "episodeDirectory_") val episodeDirectory: EpisodeDirectory? = null,
 ) {
     companion object {

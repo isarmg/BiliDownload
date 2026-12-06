@@ -394,7 +394,7 @@ class BatchDownloadUseCase(
             bvid = part.bvid,
             cid = part.cid,
             resources = resources,
-            episode = part.episode,
+            directoryHint = part.directoryHint,
         )
     }
 }

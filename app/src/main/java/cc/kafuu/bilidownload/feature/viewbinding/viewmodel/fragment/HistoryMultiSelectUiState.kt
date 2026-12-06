@@ -29,6 +29,14 @@ data class HistoryMultiSelectUiState(
         return copy(selectedIds = updatedIds)
     }
 
+    /** 按当前标签页的数据快照切换整组，部分选中时补齐组内的选择。 */
+    fun toggleGroup(taskIds: Set<Long>): HistoryMultiSelectUiState {
+        val ids = taskIds intersect availableIds
+        if (ids.isEmpty()) return this
+        val updatedIds = if (selectedIds.containsAll(ids)) selectedIds - ids else selectedIds + ids
+        return copy(selectedIds = updatedIds)
+    }
+
     fun toggleAll(): HistoryMultiSelectUiState = copy(
         selectedIds = if (isAllSelected) emptySet() else availableIds,
     )

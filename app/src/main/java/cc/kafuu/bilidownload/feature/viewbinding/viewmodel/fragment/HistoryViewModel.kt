@@ -34,6 +34,8 @@ class HistoryViewModel(
 
     private val mBatchDeleteUseCase = BatchDeleteUseCase()
     private var mDisplayedTasks: List<DownloadTaskWithVideoDetails> = emptyList()
+    private var mGroupedRows: List<DownloadHistoryRow> = emptyList()
+    private val mExpandedGroupKeys = mutableSetOf<String>()
 
     lateinit var latestDownloadTaskLiveData: LiveData<List<DownloadTaskWithVideoDetails>>
         private set
@@ -68,10 +70,58 @@ class HistoryViewModel(
     /** 展示数据与可选身份使用同一快照，先准备选择状态再通知列表绑定。 */
     fun updateHistoryList(tasks: List<DownloadTaskWithVideoDetails>) {
         mDisplayedTasks = tasks.toList()
+        mGroupedRows = groupDownloadHistory(tasks = mDisplayedTasks)
+        mExpandedGroupKeys.retainAll(
+            mGroupedRows.filterIsInstance<DownloadHistoryRow.Group>().map { it.key }.toSet()
+        )
         updateMultiSelectState {
             it.updateAvailableIds(ids = tasks.mapTo(mutableSetOf()) { task -> task.downloadTask.id })
         }
-        updateList(newList = tasks.toMutableList())
+        publishHistoryRows()
+    }
+
+    /** 普通点击展开分集，多选时点击标题区切换组内任务。 */
+    internal fun onGroupClick(key: String) {
+        if (currentMultiSelectState().isEnabled) {
+            onGroupLongClick(key = key)
+        } else {
+            toggleGroupExpansion(key = key)
+        }
+    }
+
+    /** 长按从当前快照选择任务，避免把显示分组当作下载任务。 */
+    internal fun onGroupLongClick(key: String): Boolean {
+        if (isExportBusy()) return true
+        val group = mGroupedRows.filterIsInstance<DownloadHistoryRow.Group>()
+            .firstOrNull { it.key == key } ?: return true
+        val taskIds = group.tasks.mapTo(mutableSetOf()) { it.downloadTask.id }
+        updateMultiSelectState { it.toggleGroup(taskIds = taskIds) }
+        return true
+    }
+
+    /** 展开状态由每个标签页的 ViewModel 持有，列表刷新时沿用同一个分组标识。 */
+    internal fun toggleGroupExpansion(key: String) {
+        if (!mExpandedGroupKeys.add(key)) mExpandedGroupKeys.remove(key)
+        publishHistoryRows()
+    }
+
+    private fun publishHistoryRows() {
+        val visibleRows = mutableListOf<Any>()
+        for (row in mGroupedRows) {
+            when (row) {
+                is DownloadHistoryRow.Task -> visibleRows.add(row)
+                is DownloadHistoryRow.Group -> {
+                    val isExpanded = row.key in mExpandedGroupKeys
+                    visibleRows.add(row.copy(isExpanded = isExpanded))
+                    if (isExpanded) {
+                        row.tasks.mapTo(visibleRows) {
+                            DownloadHistoryRow.Task(details = it, isGrouped = true)
+                        }
+                    }
+                }
+            }
+        }
+        updateList(newList = visibleRows)
     }
 
     fun getStatusIcon(task: DownloadTaskWithVideoDetails) = CommonLibs.getDrawable(

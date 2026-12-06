@@ -13,8 +13,8 @@ android {
         applicationId = "cc.kafuu.bilidownload"
         minSdk = 24
         targetSdk = 37
-        versionCode = 2_03_09
-        versionName = "2.3.9.foss"
+        versionCode = 2_03_10
+        versionName = "2.3.10.foss"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

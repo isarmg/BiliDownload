@@ -52,7 +52,7 @@ object DownloadRepository {
         ) > 0
 
     /**
-     * 在同一事务内检查活动任务、分配番剧目录并创建任务及 DASH 记录。
+     * 在同一事务内检查活动任务、分配分集目录并创建任务及 DASH 记录。
      * 保存 groupId，使 PREPARE 任务也能在进程重建后恢复。
      */
     @Throws(IllegalStateException::class, SQLiteConstraintException::class)
@@ -60,13 +60,13 @@ object DownloadRepository {
         bvid: String,
         cid: Long,
         resources: List<BiliDashModel>,
-        episode: BiliVideoPartModel.Episode? = null,
+        directoryHint: BiliVideoPartModel.DirectoryHint? = null,
     ): Long? = CommonLibs.requireAppDatabase().withTransaction {
         if (hasActiveTask(bvid = bvid, cid = cid)) return@withTransaction null
         val task = DownloadTaskEntity.createEntity(
             bvid = bvid,
             cid = cid,
-            episodeDirectory = episode?.let { resolveEpisodeDirectory(episode = it) },
+            episodeDirectory = directoryHint?.let { resolveEpisodeDirectory(hint = it) },
         )
         val taskId = mDownloadTaskDao.insert(task)
             .also { if (it == -1L) throw IllegalStateException("Invalid download task id") }
@@ -86,23 +86,20 @@ object DownloadRepository {
         taskId
     }
 
-    /** 在创建任务的事务内复用每个剧季和分集第一次落库时分配的目录名。 */
-    private suspend fun resolveEpisodeDirectory(episode: BiliVideoPartModel.Episode): EpisodeDirectory {
-        val seasonId = "ss${episode.seasonId}"
-        val episodeId = "ep${episode.episodeId}"
-        return EpisodeDirectory(
+    /** 在创建任务的事务内复用每个分组和分集第一次落库时分配的目录名。 */
+    private suspend fun resolveEpisodeDirectory(hint: BiliVideoPartModel.DirectoryHint): EpisodeDirectory =
+        EpisodeDirectory(
             seasonName = resolveDirectoryName(
-                biliKey = seasonId,
-                identifier = seasonId,
-                title = episode.seasonTitle
+                biliKey = hint.groupId,
+                identifier = hint.groupId,
+                title = hint.groupTitle,
             ),
             episodeName = resolveDirectoryName(
-                biliKey = "$seasonId/$episodeId",
-                identifier = episodeId,
-                title = episode.episodeTitle,
+                biliKey = "${hint.groupId}/${hint.partId}",
+                identifier = hint.partId,
+                title = hint.partTitle,
             ),
         )
-    }
 
     /** 由任务创建事务保证同一 B 站标识只分配一次名称。 */
     private suspend fun resolveDirectoryName(

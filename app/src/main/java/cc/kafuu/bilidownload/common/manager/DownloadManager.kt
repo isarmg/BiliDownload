@@ -94,13 +94,13 @@ object DownloadManager {
         bvid: String,
         cid: Long,
         resources: List<BiliDashModel>,
-        episode: BiliVideoPartModel.Episode? = null,
+        directoryHint: BiliVideoPartModel.DirectoryHint? = null,
     ): Boolean {
         val taskId = DownloadRepository.createNewRecordIfAbsent(
             bvid = bvid,
             cid = cid,
             resources = resources,
-            episode = episode,
+            directoryHint = directoryHint,
         ) ?: return false
         DownloadService.startDownload(context, taskId)
         return true

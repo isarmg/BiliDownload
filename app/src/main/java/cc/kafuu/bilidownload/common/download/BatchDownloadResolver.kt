@@ -7,7 +7,6 @@ import cc.kafuu.bilidownload.common.model.bili.BiliVideoPartModel
 import cc.kafuu.bilidownload.common.network.manager.NetworkManager
 import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamDash
 import cc.kafuu.bilidownload.common.network.model.BiliPlayStreamResource
-import cc.kafuu.bilidownload.common.utils.TimeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -91,14 +90,7 @@ object BatchDownloadResolver {
                 failureMessage = message
             } ?: throw IllegalStateException(failureMessage.ifBlank { "无法获取稿件详情" })
 
-        val parts = details.pages.map {
-            BiliVideoPartModel(
-                bvid = details.bvid,
-                cid = it.cid,
-                name = it.part,
-                remark = TimeUtils.formatSecondTime(it.duration)
-            )
-        }
+        val parts = BiliVideoPartModel.fromVideo(video = details)
         val preferredPart = parts.find { it.cid == source.preferredCid }
             ?: parts.firstOrNull()
             ?: throw IllegalStateException("稿件中没有可下载的分 P")

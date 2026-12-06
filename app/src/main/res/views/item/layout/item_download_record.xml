@@ -13,6 +13,10 @@
             name="data"
             type="cc.kafuu.bilidownload.common.room.dto.DownloadTaskWithVideoDetails" />
 
+        <variable
+            name="isGrouped"
+            type="boolean" />
+
         <import type="cc.kafuu.bilidownload.common.CommonLibs" />
 
         <import type="cc.kafuu.bilidownload.R" />
@@ -50,6 +54,7 @@
 
             <com.google.android.material.imageview.ShapeableImageView
                 android:id="@+id/iv_video_cover"
+                bindVisible="@{!isGrouped}"
                 bindImageUrl="@{data.cover}"
                 bindPlaceholder="@{CommonLibs.INSTANCE.getDrawable(R.drawable.ic_2233)}"
                 bindTransformation="@{viewModel.centerCrop}"
@@ -71,10 +76,12 @@
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toStartOf="@+id/ll_status"
                 app:layout_constraintStart_toEndOf="@+id/iv_video_cover"
-                app:layout_constraintTop_toTopOf="parent">
+                app:layout_constraintTop_toTopOf="parent"
+                app:layout_goneMarginStart="0dp">
 
                 <androidx.appcompat.widget.AppCompatTextView
                     android:id="@+id/tv_history_title"
+                    bindVisible="@{!isGrouped}"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"

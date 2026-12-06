@@ -58,7 +58,7 @@ object ResourceStorage {
      * @param resource 待发布或恢复的资源记录。
      * @param forcePublish 为 `true` 时忽略当前内部存储设置，用于恢复 `PUBLISHING` 或
      * `PUBLISH_FAILED` 任务。
-     * @param episodeDirectory 番剧资源在 Downloads 下的剧季与分集目录。
+     * @param episodeDirectory 同一番剧或多分 P 稿件在 Downloads 下的两级目录。
      * @param displayFileName 公共副本的首选文件名，为空时沿用工作文件名。
      * @param persistCheckpoint 将中间 URI 或最终公共资源信息持久化到数据库的回调；回调失败
      * 会撤销新建的公共副本并保留源文件。
@@ -492,7 +492,7 @@ object ResourceStorage {
     /**
      * 根据存储模式和 MIME 类型选择公共目录及 MediaStore 集合。
      *
-     * 番剧的所有资源保存在 Downloads 下的同一分集目录。普通视频仍可按设置放入 Movies。
+     * 同一分集的所有资源保存在 Downloads 下。单分 P 稿件的视频仍可按设置放入 Movies。
      */
     private fun resolvePublicTarget(
         resource: DownloadResourceEntity,

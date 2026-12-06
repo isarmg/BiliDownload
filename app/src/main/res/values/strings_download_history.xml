@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="download_history_group_parts">
+        <item quantity="one">%d part</item>
+        <item quantity="other">%d parts</item>
+    </plurals>
+    <string name="download_history_group_expand">Expand %1$s</string>
+    <string name="download_history_group_collapse">Collapse %1$s</string>
+    <string name="download_history_group_selected">%1$d of %2$d downloads selected</string>
+</resources>

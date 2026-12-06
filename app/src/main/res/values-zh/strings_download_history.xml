@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="download_history_group_parts">
+        <item quantity="other">%d 集</item>
+    </plurals>
+    <string name="download_history_group_expand">展开%1$s</string>
+    <string name="download_history_group_collapse">收起%1$s</string>
+    <string name="download_history_group_selected">已选择 %1$d 个下载，共 %2$d 个</string>
+</resources>

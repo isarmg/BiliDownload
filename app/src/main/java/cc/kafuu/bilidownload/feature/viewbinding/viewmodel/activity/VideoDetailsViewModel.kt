@@ -39,7 +39,6 @@ import cc.kafuu.bilidownload.common.notes.NotesPdfGenerator
 import cc.kafuu.bilidownload.common.utils.DanmakuExportUtils
 import cc.kafuu.bilidownload.common.utils.DownloadFileNameUtils
 import cc.kafuu.bilidownload.common.utils.SubtitleExportUtils
-import cc.kafuu.bilidownload.common.utils.TimeUtils
 import cc.kafuu.bilidownload.feature.viewbinding.view.activity.PersonalDetailsActivity
 import cc.kafuu.bilidownload.feature.viewbinding.view.dialog.BiliPartDialog
 import kotlinx.coroutines.CancellationException
@@ -208,14 +207,7 @@ class VideoDetailsViewModel(
                 mVideoStatsLiveData.value = data.stat?.toVideoStats()
                     ?.withFallback(fallback = mVideoStatsLiveData.value)
                     ?: mVideoStatsLiveData.value
-                updateParts(parts = data.pages.map {
-                    BiliVideoPartModel(
-                        bvid = video.bvid,
-                        cid = it.cid,
-                        name = it.part,
-                        remark = TimeUtils.formatSecondTime(seconds = it.duration)
-                    )
-                })
+                updateParts(parts = BiliVideoPartModel.fromVideo(video = data))
                 mBiliUpDataLiveData.value = BiliUpData.from(owner = data.owner)
                 mLoadingStatusLiveData.value = LoadingStatus.doneStatus()
             }
@@ -518,7 +510,7 @@ class VideoDetailsViewModel(
             bvid = part.bvid,
             cid = part.cid,
             resources = resources,
-            episode = part.episode,
+            directoryHint = part.directoryHint,
         )
     }
 
