@@ -133,6 +133,18 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
         val cancelView = actionBinding.tvCancelMultiSelect
         val downloadView = actionBinding.tvDownloadMultiSelect
 
+        fun renderDownloadAction() {
+            val running = mViewModel.batchDownloadRunningLiveData.value == true
+            val selectedCount = mViewModel.multipleSelectItemsLiveData.value.orEmpty().size
+            downloadView.isEnabled = !running && selectedCount > 0
+            downloadView.alpha = if (downloadView.isEnabled) 1f else 0.5f
+            downloadView.text = if (running) {
+                getString(R.string.text_batch_download_preparing)
+            } else {
+                getString(R.string.text_download_selected_count, selectedCount)
+            }
+        }
+
         cancelView.setOnClickListener {
             mViewModel.onCancelDownloadSelection()
         }
@@ -143,27 +155,15 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
             actionView.visibility = if (enabled) View.VISIBLE else View.GONE
             mViewDataBinding.rvContent.adapter?.notifyDataSetChanged()
         }
-        mViewModel.multipleSelectItemsLiveData.observe(viewLifecycleOwner) { selected ->
-            downloadView.text = CommonLibs.getString(
-                R.string.text_download_selected_count,
-                selected.size,
-            )
+        mViewModel.multipleSelectItemsLiveData.observe(viewLifecycleOwner) {
+            renderDownloadAction()
             mViewDataBinding.rvContent.adapter?.notifyDataSetChanged()
         }
         mViewModel.batchDownloadRunningLiveData.observe(viewLifecycleOwner) { running ->
             cancelView.setText(
                 if (running) R.string.text_stop_adding_tasks else R.string.text_cancel,
             )
-            downloadView.isEnabled = !running
-            if (running) {
-                downloadView.setText(R.string.text_batch_download_preparing)
-            } else {
-                val selectedCount = mViewModel.multipleSelectItemsLiveData.value.orEmpty().size
-                downloadView.text = CommonLibs.getString(
-                    R.string.text_download_selected_count,
-                    selectedCount,
-                )
-            }
+            renderDownloadAction()
         }
     }
 

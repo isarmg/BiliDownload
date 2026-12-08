@@ -1,6 +1,7 @@
 package cc.kafuu.bilidownload.feature.viewbinding.viewmodel.fragment
 
 import android.util.Log
+import androidx.lifecycle.viewModelScope
 import cc.kafuu.bilidownload.common.constant.SearchType
 import cc.kafuu.bilidownload.common.model.LoadingStatus
 import cc.kafuu.bilidownload.common.model.bili.BiliMediaModel
@@ -15,7 +16,9 @@ import cc.kafuu.bilidownload.common.network.model.BiliVideoData
 import cc.kafuu.bilidownload.common.utils.BiliAddressParser
 import cc.kafuu.bilidownload.common.utils.BvConvertUtils
 import cc.kafuu.bilidownload.common.utils.NetworkUtils
+import cc.kafuu.bilidownload.feature.viewbinding.view.activity.PersonalDetailsActivity
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.common.BiliResourceRVViewModel
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /** 管理关键词检索与分享地址解析，详情解析失败时回退到普通搜索并维护分页状态。 */
@@ -78,19 +81,7 @@ class SearchListViewModel : BiliResourceRVViewModel() {
 
         setLoadingStatus(status = loadingStatus)
 
-        // 非强制搜索的情况，尝试解析搜索内容
-        if (!forceSearch) {
-            // 搜索的内容是否包含链接，如果包含则解析链接
-            if (!loadMore && NetworkUtils.containsUrl(text = keyword)) {
-                doAnalysisUrl(text = keyword)
-                return
-            }
-            // 尝试直接解析搜索内容中是否有视频id
-            parseAddress(address = keyword)?.let {
-                tryAnalysisId(id = it)
-                return
-            }
-        }
+        if (!forceSearch && !loadMore && tryOpenAddress(text = keyword)) return
 
         if (!loadMore) mNextPage = 1
 
@@ -138,33 +129,34 @@ class SearchListViewModel : BiliResourceRVViewModel() {
         )
     }
 
-    /**
-     * 尝试通过分析搜索文本中的链接直接跳转到视频详情页
-     */
-    private fun doAnalysisUrl(text: String) {
-        // 如果是分享短链接
-        BiliAddressParser.findB23ShortUrl(text = text)?.let { shortUrl ->
-            object : IServerCallback<String> {
-                override fun onSuccess(httpCode: Int, code: Int, message: String, data: String) {
-                    doAnalysisUrl(text = data)
-                }
+    /** 搜索框和系统分享使用同一套地址识别，短链接展开后再尝试直达。 */
+    private fun tryOpenAddress(text: String): Boolean {
+        val address = BiliAddressParser.extractSupportedAddress(text = text) ?: return false
+        val shortUrl = BiliAddressParser.findB23ShortUrl(text = address)
+            ?: return openResolvedAddress(address = address)
+        viewModelScope.launch {
+            val target = NetworkUtils.resolveBiliShortLink(url = shortUrl)
+            if (target == null || !openResolvedAddress(address = target)) forceSearch()
+        }
+        return true
+    }
 
-                override fun onFailure(httpCode: Int, code: Int, message: String) {
-                    Log.e(TAG, "onFailure: $message")
-                    forceSearch()
-                }
-            }.also {
-                Log.d(TAG, "doAnalysisUrl: $text")
-                NetworkUtils.redirection(url = shortUrl, callback = it)
-            }
-            return
+    /** 作者主页直接打开其投稿列表，其余可识别地址沿用稿件和剧集详情入口。 */
+    private fun openResolvedAddress(address: String): Boolean {
+        BiliAddressParser.findUpProfileMid(text = address)?.let { mid ->
+            setLoadingStatus(status = LoadingStatus.doneStatus())
+            startActivity(
+                targetClass = PersonalDetailsActivity::class.java,
+                targetIntent = PersonalDetailsActivity.buildIntent(
+                    mid = mid,
+                    openManuscripts = true
+                ),
+            )
+            return true
         }
-        // 尝试从链接中提取BVID或AV、EP、SS
-        val id = parseAddress(address = text) ?: run {
-            forceSearch()
-            return
-        }
+        val id = BiliAddressParser.findContentId(text = address) ?: return false
         tryAnalysisId(id = id)
+        return true
     }
 
     /**
@@ -301,11 +293,4 @@ class SearchListViewModel : BiliResourceRVViewModel() {
     private fun disposeResult(element: BiliSearchMediaResultData) =
         BiliMediaModel.create(data = element)
 
-    /**
-     * 根据url地址视频的BV号或AV号
-     * @param address 要解析的视频地址
-     */
-    private fun parseAddress(address: String): String? {
-        return BiliAddressParser.findContentId(text = address)
-    }
 }

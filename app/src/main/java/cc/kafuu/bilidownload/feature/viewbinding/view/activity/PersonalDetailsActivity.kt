@@ -3,6 +3,8 @@ package cc.kafuu.bilidownload.feature.viewbinding.view.activity
 import android.content.Intent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import androidx.core.view.isVisible
+import androidx.viewpager2.widget.ViewPager2
 import cc.kafuu.bilidownload.BR
 import cc.kafuu.bilidownload.R
 import cc.kafuu.bilidownload.common.CommonLibs
@@ -27,12 +29,20 @@ class PersonalDetailsActivity :
         BR.viewModel
     ) {
     private var mManuscriptPosition = 0
+    private val mManuscriptPageCallback = object : ViewPager2.OnPageChangeCallback() {
+        override fun onPageSelected(position: Int) {
+            mViewDataBinding.tvManuscriptBatchDownload.isVisible = position == mManuscriptPosition
+        }
+    }
 
     companion object {
         private const val KEY_MID = "mid"
+        private const val KEY_OPEN_MANUSCRIPTS = "open_manuscripts"
 
-        fun buildIntent(mid: Long) = Intent().apply {
+        /** 从主页链接进入时直接显示投稿，包括当前账号自己的主页。 */
+        fun buildIntent(mid: Long, openManuscripts: Boolean = false) = Intent().apply {
             putExtra(KEY_MID, mid)
+            putExtra(KEY_OPEN_MANUSCRIPTS, openManuscripts)
         }
     }
 
@@ -53,6 +63,17 @@ class PersonalDetailsActivity :
         TabLayoutMediator(tlPageSelector, vp2Personal) { tab, position ->
             tab.text = CommonLibs.getString(fragments[position].first)
         }.attach()
+        vp2Personal.registerOnPageChangeCallback(mManuscriptPageCallback)
+        if (intent.getBooleanExtra(KEY_OPEN_MANUSCRIPTS, false)) {
+            vp2Personal.setCurrentItem(mManuscriptPosition, false)
+        }
+        tvManuscriptBatchDownload.isVisible = vp2Personal.currentItem == mManuscriptPosition
+        tvManuscriptBatchDownload.setOnClickListener { getManuscriptFragment()?.enterBatchSelection() }
+    }
+
+    override fun onDestroy() {
+        mViewDataBinding.vp2Personal.unregisterOnPageChangeCallback(mManuscriptPageCallback)
+        super.onDestroy()
     }
 
     private fun ActivityPersonalDetailsBinding.initSearchViews() {
@@ -99,7 +120,7 @@ class PersonalDetailsActivity :
 
     private fun searchManuscriptWhenReady(keyword: String?, retryCount: Int = 3) {
         val fragment = getManuscriptFragment()
-        if (fragment != null) {
+        if (fragment?.view != null) {
             fragment.search(keyword)
             return
         }

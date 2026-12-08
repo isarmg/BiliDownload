@@ -194,8 +194,7 @@ class SearchActivity : CoreActivity<ActivitySearchBinding, SearchViewModel>(
     }
 
     /**
-     * 检查搜索内容是否为可跳转到详情页的地址
-     * 包括：包含URL或包含视频ID（BV、AV、EP、SS）
+     * 检查搜索内容是否为可直达的 B 站视频、剧集、UP 主主页或短链接。
      */
     private fun isJumpableAddress(text: String): Boolean {
         return BiliAddressParser.containsSupportedAddress(text)

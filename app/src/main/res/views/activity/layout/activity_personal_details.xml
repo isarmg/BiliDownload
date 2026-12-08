@@ -20,11 +20,31 @@
         <include
             android:id="@+id/include_title"
             layout="@layout/include_title"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:paddingEnd="48dp"
+            app:layout_constraintEnd_toStartOf="@id/tv_manuscript_batch_download"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
             app:title="@{viewModel.biliAccountLiveData == null ? @string/default_remind_loading : viewModel.biliAccountLiveData.nickname}"
             app:viewModel="@{viewModel}" />
+
+        <androidx.appcompat.widget.AppCompatTextView
+            android:id="@+id/tv_manuscript_batch_download"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/text_manuscript_batch_download"
+            android:textColor="@color/primary_color"
+            android:textSize="@dimen/size_text_button_size"
+            android:visibility="gone"
+            app:layout_constraintBottom_toBottomOf="@id/include_title"
+            app:layout_constraintEnd_toStartOf="@id/iv_manuscript_search"
+            app:layout_constraintTop_toTopOf="@id/include_title" />
 
         <ImageView
             android:id="@+id/iv_manuscript_search"

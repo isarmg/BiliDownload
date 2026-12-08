@@ -66,6 +66,7 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
     private var mNextBatchDialogId = 0L
     private var mPendingBatchDialog: PendingBatchDialog? = null
     private var mBatchDownloadJob: Job? = null
+    private var mKeepEmptySelection = false
 
     private val mMultipleSelectModeLiveData = MutableLiveData(false)
     val multipleSelectModeLiveData = mMultipleSelectModeLiveData.liveData()
@@ -170,6 +171,13 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
         return true
     }
 
+    /** 显式进入多选时允许暂时没有选中项，等待用户逐个选择。 */
+    protected fun startMultipleSelectMode() {
+        if (mBatchDownloadRunningLiveData.value == true) return
+        mKeepEmptySelection = true
+        if (mMultipleSelectModeLiveData.value != true) mMultipleSelectModeLiveData.value = true
+    }
+
     /** 刷新页面时清理空闲选择，运行中的批次仍使用原快照。 */
     fun cancelMultipleSelect() {
         if (mBatchDownloadRunningLiveData.value != true) clearMultipleSelection()
@@ -188,12 +196,13 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
         val selected = mMultipleSelectItemsLiveData.value.orEmpty().toMutableSet()
         if (!selected.add(element)) selected.remove(element)
         mMultipleSelectItemsLiveData.value = selected
-        if (selected.isEmpty()) {
+        if (selected.isEmpty() && !mKeepEmptySelection) {
             mMultipleSelectModeLiveData.value = false
         }
     }
 
     private fun clearMultipleSelection() {
+        mKeepEmptySelection = false
         mMultipleSelectModeLiveData.value = false
         mMultipleSelectItemsLiveData.value = emptySet()
     }

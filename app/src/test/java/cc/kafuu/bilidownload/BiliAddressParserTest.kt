@@ -34,6 +34,44 @@ class BiliAddressParserTest {
     }
 
     @Test
+    fun extractsAndNormalizesUpProfileLinks() {
+        assertEquals(
+            3546747211234277L,
+            BiliAddressParser.findUpProfileMid(text = "https://space.bilibili.com/3546747211234277"),
+        )
+        assertEquals(
+            "https://space.bilibili.com/1234",
+            BiliAddressParser.extractSupportedAddress(
+                text = "【UP 主的主页】HTTPS://SPACE.BILIBILI.COM/1234/video/?from=BV1xx411c7mD#top。复制打开",
+            ),
+        )
+        assertEquals(
+            "https://space.bilibili.com/1234",
+            BiliAddressParser.extractSupportedAddress(text = "https://m.bilibili.com/space/1234?from=share"),
+        )
+        assertTrue(BiliAddressParser.containsSupportedAddress(text = "https://space.bilibili.com/1234/"))
+    }
+
+    @Test
+    fun rejectsUnrecognizedUpProfileHostsPathsAndIds() {
+        listOf(
+            "1234",
+            "https://space.bilibili.com.example.com/1234",
+            "https://example.com/space.bilibili.com/1234",
+            "https://example.com@space.bilibili.com/1234",
+            "https://space.bilibili.com:444/1234",
+            "https://space.bilibili.com/1234/favlist",
+            "https://space.bilibili.com/1234/video/5678",
+            "https://space.bilibili.com/1234%2fvideo",
+            "https://m.bilibili.com/video/1234",
+            "https://space.bilibili.com/0",
+            "https://space.bilibili.com/9223372036854775808",
+        ).forEach { address ->
+            assertNull(address, BiliAddressParser.findUpProfileMid(text = address))
+        }
+    }
+
+    @Test
     fun rejectsUnsupportedOrMalformedText() {
         assertNull(BiliAddressParser.extractSupportedAddress("普通搜索关键字"))
         assertNull(BiliAddressParser.extractSupportedAddress("https://example.com/BV123"))

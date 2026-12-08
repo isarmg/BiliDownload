@@ -1,9 +1,11 @@
 package cc.kafuu.bilidownload.common.utils
 
-import cc.kafuu.bilidownload.common.network.IServerCallback
-import cc.kafuu.bilidownload.common.network.manager.NetworkManager
+import cc.kafuu.bilidownload.common.network.NetworkConfig
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody
@@ -11,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
+import kotlin.coroutines.resume
 
 
 /**
@@ -19,6 +22,11 @@ import java.util.zip.Inflater
  * Cookie 解析不改变账号状态；解压方法负责消费并关闭传入响应体，调用方负责处理失败提示。
  */
 object NetworkUtils {
+    private const val MAX_SHORT_LINK_REDIRECTS = 4
+    private val shortLinkClient by lazy {
+        OkHttpClient.Builder().followRedirects(false).build()
+    }
+
     /**
      * 从 Cookie 请求头提取有效名值对，供退出登录等流程读取必要字段。
      *
@@ -39,50 +47,43 @@ object NetworkUtils {
             }?.toMap() ?: hashMapOf()
     }
 
-    /** 判断文本中是否包含符合当前正则规则的地址片段，不验证域名可达性或业务支持范围。 */
-    fun containsUrl(text: String): Boolean {
-        val urlPattern = ("((http|https)://)?(www.)?" +
-            "[a-zA-Z0-9@:%._\\+~#?&//=]" +
-            "{2,256}\\.[a-z]" +
-            "{2,6}\\b([-a-zA-Z0-9@:%" +
-            "._\\+~#?&//=]*)")
-        val regex = Regex(urlPattern)
-        return regex.containsMatchIn(text)
+    /** 用无账号凭据的客户端展开 b23 短链，拿到站内目标地址后交给业务解析。 */
+    suspend fun resolveBiliShortLink(url: String): String? {
+        var address = HttpUrl.parse(url) ?: return null
+        repeat(MAX_SHORT_LINK_REDIRECTS) {
+            val host = address.host()
+            if (host != "b23.tv" && !host.endsWith(".b23.tv")) return null
+            address = requestRedirectLocation(url = address) ?: return null
+            if (address.host() == "bilibili.com" || address.host().endsWith(".bilibili.com")) {
+                return address.toString()
+            }
+        }
+        return null
     }
 
-    /** 使用共享客户端跟随跳转，在 OkHttp 回调线程返回最终地址；非 200 响应走失败回调。 */
-    fun redirection(
-        url: String,
-        callback: IServerCallback<String>
-    ) = NetworkManager.okHttpClient.newCall(
-        Request.Builder().apply {
-            url(url)
-            get()
-        }.build()
-    ).enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            callback.onFailure(httpCode = 0, code = 0, message = e.message ?: "Unknown error")
-        }
+    /** 只读取 Location，页面请求和登录凭据由后续的站内接口单独处理。 */
+    private suspend fun requestRedirectLocation(url: HttpUrl): HttpUrl? =
+        suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", NetworkConfig.GENERAL_HEADERS.getValue("User-Agent"))
+                .build()
+            val call = shortLinkClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resume(null)
+                }
 
-        @Throws(IOException::class)
-        override fun onResponse(call: Call, response: Response) {
-            if (response.code() != 200) {
-                callback.onFailure(
-                    httpCode = response.code(),
-                    code = 0,
-                    message = "Response code: ${response.code()}"
-                )
-                return
-            }
-            val location = response.request().url().toString()
-            callback.onSuccess(
-                httpCode = response.code(),
-                code = 0,
-                message = "success",
-                data = location
-            )
+                override fun onResponse(call: Call, response: Response) {
+                    val location = response.use {
+                        if (!it.isRedirect) return@use null
+                        it.header("Location")?.let(url::resolve)
+                    }
+                    continuation.resume(location)
+                }
+            })
         }
-    })
 
     /**
      * 消费 deflate 响应体并返回 UTF-8 文本，兼容 zlib 包装与 raw 两种格式。
