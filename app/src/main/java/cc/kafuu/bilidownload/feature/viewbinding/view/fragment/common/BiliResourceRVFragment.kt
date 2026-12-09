@@ -3,6 +3,7 @@ package cc.kafuu.bilidownload.feature.viewbinding.view.fragment.common
 import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.View
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -27,6 +28,8 @@ import kotlinx.coroutines.launch
 open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
     vmClass: Class<VM>
 ) : BiliRVFragment<VM>(vmClass) {
+    protected open val showSelectAllAction = false
+
     private var mAdapter: BiliResourceRVAdapter? = null
     private var mBatchDialogJob: Job? = null
     private val mLoadVisibleStats = Runnable { loadVisibleStats() }
@@ -131,7 +134,19 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
         actionBinding.layoutResourceActions.visibility = View.VISIBLE
         val actionView = actionBinding.root
         val cancelView = actionBinding.tvCancelMultiSelect
+        val selectAllView = actionBinding.tvSelectAllMultiSelect
         val downloadView = actionBinding.tvDownloadMultiSelect
+        selectAllView.isVisible = showSelectAllAction
+
+        fun renderSelectAllAction() {
+            if (!showSelectAllAction) return
+            val state = mViewModel.getSelectAllState()
+            selectAllView.isEnabled = state.isEnabled
+            selectAllView.alpha = if (state.isEnabled) 1f else 0.5f
+            selectAllView.setText(
+                if (state.isAllSelected) R.string.text_deselect_all else R.string.text_select_all_loaded
+            )
+        }
 
         fun renderDownloadAction() {
             val running = mViewModel.batchDownloadRunningLiveData.value == true
@@ -148,15 +163,21 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
         cancelView.setOnClickListener {
             mViewModel.onCancelDownloadSelection()
         }
+        if (showSelectAllAction) {
+            selectAllView.setOnClickListener { mViewModel.toggleSelectAllLoadedResources() }
+            mViewModel.listMutableLiveData.observe(viewLifecycleOwner) { renderSelectAllAction() }
+        }
         downloadView.setOnClickListener {
             mViewModel.onDownloadMultipleSelectItems()
         }
         mViewModel.multipleSelectModeLiveData.observe(viewLifecycleOwner) { enabled ->
             actionView.visibility = if (enabled) View.VISIBLE else View.GONE
+            renderSelectAllAction()
             mViewDataBinding.rvContent.adapter?.notifyDataSetChanged()
         }
         mViewModel.multipleSelectItemsLiveData.observe(viewLifecycleOwner) {
             renderDownloadAction()
+            renderSelectAllAction()
             mViewDataBinding.rvContent.adapter?.notifyDataSetChanged()
         }
         mViewModel.batchDownloadRunningLiveData.observe(viewLifecycleOwner) { running ->
@@ -164,6 +185,7 @@ open class BiliResourceRVFragment<VM : BiliResourceRVViewModel>(
                 if (running) R.string.text_stop_adding_tasks else R.string.text_cancel,
             )
             renderDownloadAction()
+            renderSelectAllAction()
         }
     }
 

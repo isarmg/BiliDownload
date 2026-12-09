@@ -215,6 +215,7 @@
     <string name="batch_export_failed_message">导出失败：%s</string>
     <string name="batch_export_no_resource_message">所选项目中未找到可导出的资源</string>
     <string name="text_select_all">全选</string>
+    <string name="text_select_all_loaded">全选已加载</string>
     <string name="text_share">分享</string>
     <string name="text_settings">设置</string>
     <string name="settings_picture_in_picture_playback">小窗播放</string>

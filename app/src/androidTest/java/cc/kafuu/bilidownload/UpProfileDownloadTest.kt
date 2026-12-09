@@ -2,6 +2,7 @@ package cc.kafuu.bilidownload
 
 import android.content.Intent
 import android.view.View
+import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,6 +13,7 @@ import cc.kafuu.bilidownload.feature.viewbinding.view.activity.ShareReceiverActi
 import cc.kafuu.bilidownload.feature.viewbinding.view.fragment.ManuscriptFragment
 import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.fragment.ManuscriptViewModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -59,9 +61,36 @@ class UpProfileDownloadTest {
                 assertTrue(batchButton.isShown)
                 assertTrue(batchButton.performClick())
                 assertEquals(true, model.multipleSelectModeLiveData.value)
+                val selectAll = fragment.requireView()
+                    .findViewById<TextView>(R.id.tv_select_all_multi_select)
+                val download = fragment.requireView()
+                    .findViewById<View>(R.id.tv_download_multi_select)
+                assertTrue(selectAll.isShown)
+                assertFalse(download.isEnabled)
+
                 model.onResourceClick(first)
-                model.onResourceClick(second)
+                assertTrue(selectAll.performClick())
                 assertEquals(setOf(first, second), model.multipleSelectItemsLiveData.value)
+                assertEquals(
+                    context.getString(R.string.text_deselect_all),
+                    selectAll.text.toString()
+                )
+                assertTrue(download.isEnabled)
+
+                val later = video(bvid = "BV1ab411c7dg")
+                model.updateList(newList = mutableListOf(first, second, later))
+                assertEquals(setOf(first, second), model.multipleSelectItemsLiveData.value)
+                assertEquals(
+                    context.getString(R.string.text_select_all_loaded),
+                    selectAll.text.toString()
+                )
+                assertTrue(selectAll.performClick())
+                assertEquals(setOf(first, second, later), model.multipleSelectItemsLiveData.value)
+                assertTrue(selectAll.performClick())
+                assertTrue(model.multipleSelectItemsLiveData.value.orEmpty().isEmpty())
+                assertEquals(true, model.multipleSelectModeLiveData.value)
+                assertTrue(selectAll.isShown)
+                assertFalse(download.isEnabled)
             }
             instrumentation.runOnMainSync(verify)
             verify.get()

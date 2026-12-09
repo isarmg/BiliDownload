@@ -7,6 +7,8 @@ import cc.kafuu.bilidownload.feature.viewbinding.viewmodel.fragment.ManuscriptVi
 /** 展示 UP 主投稿，并使用资源列表的多选和下载流程。 */
 class ManuscriptFragment :
     BiliResourceRVFragment<ManuscriptViewModel>(ManuscriptViewModel::class.java) {
+    override val showSelectAllAction = true
+
     companion object {
         const val KEY_MID = "mid"
 

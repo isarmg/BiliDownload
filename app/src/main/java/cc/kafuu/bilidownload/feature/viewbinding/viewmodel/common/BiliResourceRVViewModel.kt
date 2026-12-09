@@ -178,6 +178,22 @@ open class BiliResourceRVViewModel : BiliRVViewModel() {
         if (mMultipleSelectModeLiveData.value != true) mMultipleSelectModeLiveData.value = true
     }
 
+    /** 由当前已加载列表、所选条目和批次状态派生全选按钮。 */
+    internal fun getSelectAllState() = ResourceSelectAllState(
+        resources = listMutableLiveData.value.orEmpty(),
+        selected = mMultipleSelectItemsLiveData.value.orEmpty(),
+        canChangeSelection = mMultipleSelectModeLiveData.value == true &&
+            mBatchDownloadRunningLiveData.value != true,
+    )
+
+    /** 选择已加载条目或清空选择，保留操作栏以便继续选择。 */
+    internal fun toggleSelectAllLoadedResources() {
+        val state = getSelectAllState()
+        if (!state.isEnabled) return
+        mKeepEmptySelection = true
+        mMultipleSelectItemsLiveData.value = state.toggledSelection()
+    }
+
     /** 刷新页面时清理空闲选择，运行中的批次仍使用原快照。 */
     fun cancelMultipleSelect() {
         if (mBatchDownloadRunningLiveData.value != true) clearMultipleSelection()
